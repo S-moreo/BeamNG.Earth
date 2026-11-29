@@ -723,6 +723,224 @@ def i_bus_lane(p):
     p.poly([(-.84, -.72), (.84, -.72), (.84, -.60), (-.84, -.60)], WHITE)
 
 
+# ---- the MUTCD's (United States) warning signs: a yellow field, a thin black border inset from the edge, black
+# symbols. They draw their own yellow (no system's field colour), so they need no variant_cells. ----
+
+def stroke(pts, w, closed=False):
+    """The polygons of a polyline of width w with flat ends and mitred joints (bevelled where sharper than ~30°): the
+    MUTCD arrows' and the stroke font's square-cut strokes."""
+    q = [pts[0]]
+    for p in pts[1:]:
+        if math.hypot(p[0] - q[-1][0], p[1] - q[-1][1]) > 1e-9:
+            q.append(p)
+    if closed and math.hypot(q[0][0] - q[-1][0], q[0][1] - q[-1][1]) < 1e-9:
+        q.pop()
+    h = w / 2.0
+    segs = list(zip(q, q[1:] + q[:1])) if closed else list(zip(q[:-1], q[1:]))
+    out = []
+    nrm = []
+    for a, b in segs:
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        l = math.hypot(dx, dy)
+        nx, ny = -dy / l, dx / l
+        nrm.append((nx, ny, dx / l, dy / l))
+        out.append([(a[0] + nx * h, a[1] + ny * h), (b[0] + nx * h, b[1] + ny * h),
+                    (b[0] - nx * h, b[1] - ny * h), (a[0] - nx * h, a[1] - ny * h)])
+    joints = range(len(segs)) if closed else range(1, len(segs))
+    for i in joints:
+        p = segs[i][0]
+        n1, n2 = nrm[i - 1], nrm[i]
+        cross = n1[2] * n2[3] - n1[3] * n2[2]
+        if abs(cross) < 1e-12 and n1[2] * n2[2] + n1[3] * n2[3] > 0:
+            continue
+        s = -1.0 if cross > 0 else 1.0          # the outer side of the turn
+        o1 = (p[0] + s * n1[0] * h, p[1] + s * n1[1] * h)
+        o2 = (p[0] + s * n2[0] * h, p[1] + s * n2[1] * h)
+        mx, my = n1[0] + n2[0], n1[1] + n2[1]
+        ml = math.hypot(mx, my)
+        if ml < 0.52:                             # miter longer than ~3.9 half widths: bevel
+            out.append([p, o1, o2])
+        else:
+            k = h / (ml / 2.0) / ml
+            out.append([p, o1, (p[0] + s * mx * k, p[1] + s * my * k), o2])
+    return out
+
+
+def arrow_polys(pts, w, hl, hw):
+    """A flat-tailed shaft along pts ending in a triangular head hl long and 2 hw wide, its tip at pts[-1]."""
+    a, b = pts[-2], pts[-1]
+    l = math.hypot(b[0] - a[0], b[1] - a[1])
+    ux, uy = (b[0] - a[0]) / l, (b[1] - a[1]) / l
+    base = (b[0] - ux * hl, b[1] - uy * hl)
+    shaft = stroke(pts[:-1] + [(base[0] + ux * 0.01, base[1] + uy * 0.01)], w)
+    return shaft + [[b, (base[0] - uy * hw, base[1] + ux * hw), (base[0] + uy * hw, base[1] - ux * hw)]]
+
+
+def arc(cx, cy, rx, ry, t0, t1, n=24):
+    """Points on an ellipse from angle t0 to t1 (degrees)."""
+    return [(cx + rx * math.cos(math.radians(t0 + (t1 - t0) * i / n)),
+             cy + ry * math.sin(math.radians(t0 + (t1 - t0) * i / n))) for i in range(n + 1)]
+
+
+def centred(polys, mirror=False, dy=0.0, fit=0.84):
+    """The polygons moved so that their bounding box is centred on (0, dy), mirrored left-right if asked, and scaled
+    down where needed to stay within |x| + |y| <= fit (inside the diamond's border, a margin left)."""
+    xs = [p[0] for poly in polys for p in poly]
+    ys = [p[1] for poly in polys for p in poly]
+    cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+    k = min(1.0, fit / max(abs(x - cx) + abs(y - cy + dy) for x, y in zip(xs, ys)))
+    s = -1.0 if mirror else 1.0
+    return [[(s * k * (x - cx), k * (y - cy) + dy) for x, y in poly] for poly in polys]
+
+
+def us_diamond(pen):
+    """The MUTCD diamond: yellow to the edge, a black border just inside it (3/8 in margin, 5/8 in border on the
+    30 in sign, scaled up a little to read at 256 px), yellow within."""
+    ap = 0.98 / math.sqrt(2.0)                  # the diamond's apothem
+    pen.poly(rounded(diamond(), CORNER), YELLOW)
+    for d, col in ((0.020, BLACK), (0.058, YELLOW)):
+        pen.poly(rounded(inset(diamond(), (ap - d) / ap), CORNER - d), col)
+    pen.inner = YELLOW
+
+
+US_W, US_HL, US_HW = 0.175, 0.31, 0.26      # the W1 arrows' shaft width, head length and half width
+
+
+def us_turn(mirror):
+    """W1-1: up, a sharp right angle, an arrowhead to the side."""
+    return centred(arrow_polys([(0.0, 0.0), (0.0, 0.74), (0.86, 0.74)], US_W, US_HL, US_HW), mirror, -0.02)
+
+
+def us_curve(mirror):
+    """W1-2: up, then a smooth bend to the right, the arrowhead pointing up and to the right."""
+    pts = [(0.0, 0.0), (0.0, 0.42)] + arc(0.62, 0.42, 0.62, 0.62, 180.0, 128.0, 16)[1:]
+    a = math.radians(128.0 - 90.0)              # the tangent at the arc's end (clockwise)
+    e = pts[-1]
+    pts.append((e[0] + math.cos(a) * 0.36, e[1] + math.sin(a) * 0.36))
+    return centred(arrow_polys(pts, US_W, US_HL, US_HW), mirror)
+
+
+def us_reverse_turn(mirror):
+    """W1-3: up, a sharp right, a sharp left (up again), the arrowhead up."""
+    return centred(arrow_polys([(0.0, 0.0), (0.0, 0.50), (0.50, 0.50), (0.50, 1.24)], US_W * 0.95, US_HL, US_HW), mirror)
+
+
+def us_reverse_curve(mirror):
+    """W1-4: up, a smooth S to the right and up again, the arrowhead up."""
+    pts = [(0.0, 0.0), (0.0, 0.30)]
+    for i in range(1, 25):
+        t = i / 24.0
+        pts.append((0.46 * (1.0 - math.cos(math.pi * t)) / 2.0, 0.30 + 0.56 * t))
+    pts.append((0.46, 1.24))
+    return centred(arrow_polys(pts, US_W * 0.95, US_HL, US_HW), mirror)
+
+
+def us_winding(mirror):
+    """W1-5: a winding road, three bends (the first to the right), the arrowhead up."""
+    amp, lam = 0.17, 0.62
+    pts = [(-amp, 0.0), (-amp, 0.10)]
+    for i in range(1, 49):
+        t = i / 48.0 * 1.5                      # trough, crest, trough, crest
+        pts.append((-amp * math.cos(2 * math.pi * t), 0.10 + lam * t))
+    pts.append((amp, 0.10 + lam * 1.5 + 0.40))
+    return centred(arrow_polys(pts, US_W * 0.82, US_HL * 0.92, US_HW * 0.94), mirror)
+
+
+def us_warning(shape_fn, mirror):
+    def go(pen, _f):
+        us_diamond(pen)
+        for poly in shape_fn(mirror):
+            pen.poly(poly, BLACK)
+    go.bg = YELLOW
+    return go
+
+
+def us_chevron(side):
+    """W1-8: an upright yellow board (outline 7, 3 wide to 4 high), no border, one big black chevron pointing the way
+    the road turns, its arms about a quarter of the board's width thick, cut level at their ends."""
+    def go(pen, _f):
+        pen.poly(rounded([(0.735, 0.98), (-0.735, 0.98), (-0.735, -0.98), (0.735, -0.98)], 0.06), YELLOW)
+        x0, t, tip, h = -0.50, 0.37, 0.52, 0.80
+        pts = [(x0, h), (x0 + t, h), (tip, 0.0), (x0 + t, -h), (x0, -h), (tip - t, 0.0)]
+        pen.poly([(side * x, y) for x, y in pts], BLACK)
+        pen.inner = YELLOW
+    go.bg = YELLOW
+    return go
+
+
+# A stroke font in the proportions of the FHWA's Series E (Highway Gothic): centrelines in a box 1 high, flat stroke
+# ends; drawn, not typeset, so the build does not depend on the machine's fonts.
+FONT_S = 0.17                                   # stroke width / cap height
+
+
+def _glyphs():
+    s = FONT_S
+    h = s / 2.0
+    W = 0.64                                    # a digit's width
+    a, b, c, d = h, W - h, h, 1.0 - h
+    m = W / 2.0
+    rx = m - h
+    g = {}
+    g["0"] = (W, [(arc(m, d - rx, rx, rx, 0, 180, 16) + arc(m, c + rx, rx, rx, 180, 360, 16), True)])
+    g["1"] = (0.42, [([(0.04, 0.78), (0.42 - h, 1.0 - h * 0.2), (0.42 - h, 0.0)], False)])
+    g["2"] = (W, [(arc(m, d - 0.24, rx, 0.24, 165, -35, 20) + [(a, c + 0.02), (a, c), (W, c)], False)])
+    rt, rb = 0.21, (d - 0.42 - c) / 2.0
+    g["3"] = (W, [(arc(m - 0.01, d - rt, rx - 0.02, rt, 158, -90, 20), False),
+                  (arc(m, c + rb, rx, rb, 90, -158, 22), False),
+                  ([(m - 0.08, d - 2 * rt), (m, d - 2 * rt)], False)])
+    sx = W - 0.17
+    g["4"] = (W, [([(sx, d), (a - 0.02, 0.30), (W, 0.30)], False), ([(sx, 1.0), (sx, 0.0)], False)])
+    rb5 = 0.27
+    g["5"] = (W, [([(W - 0.02, d), (a + 0.03, d), (a, c + 2 * rb5 + 0.02)]
+                   + arc(m - 0.01, c + rb5, rx + 0.01, rb5, 145, -155, 22)[1:], False)])
+    r6 = 0.26
+    g["6"] = (W, [(arc(m, c + r6, rx, r6, 0, 360, 24), True),
+                  ([(a, c + r6), (a, 0.60)] + arc(m, 0.60, rx, d - 0.60, 180, 35, 14), False)])
+    g["9"] = (W, [([(W - x, 1.0 - y) for x, y in pts], cl) for pts, cl in g["6"][1]])
+    g["7"] = (W, [([(0.0, d), (b, d), (a + 0.14, 0.0)], False)])
+    rt8, rb8 = 0.195, 0.23
+    g["8"] = (W, [(arc(m, d - rt8, rx - 0.035, rt8, 0, 360, 24), True),
+                  (arc(m, c + rb8, rx, rb8, 0, 360, 24), True)])
+    Wm = 0.84
+    g["M"] = (Wm, [([(h, 0.0), (h, d), (Wm / 2.0, 0.16), (Wm - h, d), (Wm - h, 0.0)], False)])
+    Wp, rp = 0.62, (d - 0.44) / 2.0
+    g["P"] = (Wp, [([(h, 0.0), (h, d), (Wp - h - rp, d)] + arc(Wp - h - rp, 0.44 + rp, rp, rp, 90, -90, 16)[1:]
+                    + [(h, 0.44)], False)])
+    Wh = 0.66
+    g["H"] = (Wh, [([(h, 0.0), (h, 1.0)], False), ([(Wh - h, 0.0), (Wh - h, 1.0)], False),
+                   ([(h, 0.5), (Wh - h, 0.5)], False)])
+    return g
+
+
+GLYPHS = _glyphs()
+
+
+def stroke_text(pen, txt, cx, y0, ht, col, gap=0.14):
+    """txt in the stroke font, ht cell units high, centred on cx, its baseline at y0."""
+    width = sum(GLYPHS[ch][0] for ch in txt) + gap * (len(txt) - 1)
+    x = cx - width * ht / 2.0
+    for ch in txt:
+        gw, paths = GLYPHS[ch]
+        for pts, closed in paths:
+            for poly in stroke([(x + px * ht, y0 + py * ht) for px, py in pts], FONT_S * ht, closed):
+                pen.poly(poly, col)
+        x += (gw + gap) * ht
+
+
+def advisory(mph):
+    """W13-1P: the advisory speed plaque, a yellow square with a black border inset (rounded corners), the speed big
+    and MPH under it."""
+    def go(pen, _f):
+        pen.poly(rounded(square(), 0.10), YELLOW)
+        pen.poly(rounded(inset(square(), (0.97 - 0.04) / 0.97), 0.10), BLACK)
+        pen.poly(rounded(inset(square(), (0.97 - 0.10) / 0.97), 0.05), YELLOW)
+        pen.inner = YELLOW
+        stroke_text(pen, str(mph), 0.0, -0.15, 0.78, BLACK, gap=0.18)
+        stroke_text(pen, "MPH", 0.0, -0.65, 0.31, BLACK, gap=0.16)
+    go.bg = YELLOW
+    return go
+
+
 DRAW = {
     "prio.main_road": main_road(False), "prio.main_road_end": main_road(True), "prio.give_way": give_way, "prio.stop": stop,
     "prio.oncoming": priority_oncoming, "prio.over_oncoming": priority_over,
@@ -750,7 +968,16 @@ DRAW = {
     "info.crossing_left": i_crossing(True), "info.bus_lane": blue(i_bus_lane),
     "warn.chevron_right": chevron(1), "warn.chevron_left": chevron(-1), "info.bus_stop_cz": bus_cz,
     "info.bus_stop_de": bus_de,
+    "warn.chevron_right_us": us_chevron(1), "warn.chevron_left_us": us_chevron(-1),
+    "warn.turn_right": us_warning(us_turn, False), "warn.turn_left": us_warning(us_turn, True),
+    "warn.curve_right_us": us_warning(us_curve, False), "warn.curve_left_us": us_warning(us_curve, True),
+    "warn.reverse_turn_right": us_warning(us_reverse_turn, False),
+    "warn.reverse_turn_left": us_warning(us_reverse_turn, True),
+    "warn.reverse_curve_right_us": us_warning(us_reverse_curve, False),
+    "warn.reverse_curve_left_us": us_warning(us_reverse_curve, True),
+    "warn.winding_right": us_warning(us_winding, False), "warn.winding_left": us_warning(us_winding, True),
 }
+DRAW.update({f"plaque.advisory_{v}": advisory(v) for v in range(5, 70, 5)})
 
 
 def roles():
@@ -759,7 +986,11 @@ def roles():
 
 
 def bg_of(role):
-    return {"circle": WHITE, "tri_up": WHITE, "tri_down": WHITE, "octagon": WHITE, "diamond": BLACK}.get(role["shape"], WHITE)
+    """The colour a cell is filled with outside its outline: the drawing's rim colour (a drawing's own `bg`, the
+    MUTCD's yellow-edged signs), else its shape's."""
+    own = getattr(DRAW.get(role["id"]), "bg", None)
+    return own or {"circle": WHITE, "tri_up": WHITE, "tri_down": WHITE, "octagon": WHITE, "diamond": BLACK,
+                   "portrait": YELLOW}.get(role["shape"], WHITE)
 
 
 FIELDS = {"white": WHITE, "yellow": YELLOW}

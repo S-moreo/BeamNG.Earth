@@ -19,6 +19,8 @@
 //!   m before it ends (traffic leaves onto a lesser road).
 //! - LIVING, LIVING_END: entering and leaving a living street from a road that is not one.
 //! - ONEWAY: at the start of a town one-way street where traffic can join and none comes along it as a one-way.
+//! - With params[11] (the US): the MUTCD's curve signs (mutcd.rs) in place of CURVE / DOUBLE and the long chevron boards:
+//!   TURN, CURVE, REVERSE_TURN, DOUBLE (reverse curve), WINDING with an ADVISORY plaque under each, and the W1-8 CHEVRONs.
 //! Signs that would stand within `join` m of each other, facing the same way, share one pole (the country's `order` of groups
 //! from the top down, at most `max_on_pole`; a rule whose group is not in the order stands alone); signs near a speed-limit
 //! sign of speedsigns.rs (the caller's `avoid`) give way to it.
@@ -64,7 +66,15 @@ pub const PED_ZONE: u8 = 23;
 pub const BICYCLE: u8 = 24;
 pub const BUS_STOP: u8 = 25;
 pub const PARKING: u8 = 26;
-pub const RULES: usize = 27;
+pub const TURN_RIGHT: u8 = 27;          // the MUTCD's (mutcd.rs): W1-1
+pub const TURN_LEFT: u8 = 28;
+pub const REVERSE_TURN_RIGHT: u8 = 29;  // W1-3 (W1-2 Curve is CURVE_*, W1-4 Reverse curve DOUBLE_*, W1-8 CHEVRON_*)
+pub const REVERSE_TURN_LEFT: u8 = 30;
+pub const WINDING_RIGHT: u8 = 31;       // W1-5
+pub const WINDING_LEFT: u8 = 32;
+pub const ADVISORY_BASE: u8 = 33;       // ADVISORY_BASE + k: the W13-1P advisory speed plaque of (k + 1) * 5 mph, k 0..12
+pub const ADVISORY_N: u8 = 13;
+pub const RULES: usize = 46;
 
 /// The kinds of Input::pois (x, y, kind, a, b): give way and stop nodes (a: +1 along the way's geometry, -1 against, 0 not
 /// stated), bus stops, car park entrances, tunnel portals (a, b: the travel into the tunnel).
@@ -75,6 +85,7 @@ pub const POI_PARKING: i64 = 3;
 pub const POI_TUNNEL: i64 = 4;
 
 mod more;
+mod mutcd;
 
 /// What the caller says about a road beside its rank (meta column 5).
 pub const FLAG_RING: i64 = 1;
@@ -84,8 +95,10 @@ pub const FLAG_CYCLE: i64 = 8;      // a cycle path
 
 /// The thresholds (Input::params, sign_systems.json "params"): [warn m, curve turn deg, curve window m, curve min rank,
 /// double curve gap m, motorway end m, living street min m, min m before the hazard, chevron turn deg, chevron window m,
-/// narrowing: the narrower road's share of the wider one's half width at most].
-pub const N_PARAMS: usize = 11;
+/// narrowing: the narrower road's share of the wider one's half width at most, the MUTCD's curve rules (1: mutcd.rs in place
+/// of curves() and the long chevron boards, 0: those), the MUTCD's least drop from the posted limit to a curve's advisory
+/// speed for a warning km/h, the same for chevrons km/h, curves nearer than this m (tangent between them) are one sequence].
+pub const N_PARAMS: usize = 15;
 
 /// The pole settings (Input::pole): per rule its place in the country's order of groups from the top of a pole (a negative
 /// number: the rule stands alone), then the most signs on a pole and the distance within which signs share one.
@@ -120,7 +133,11 @@ const SPLIT_COS: f64 = -0.85;           // a one-way leaving nearly opposite to 
 const TANGENT_M: f64 = 10.0;
 const SAME_WAY_COS: f64 = 0.7;
 const GAPS_M: [f64; RULES] = [15.0, 30.0, 12.0, 150.0, 150.0, 150.0, 150.0, 100.0, 20.0, 150.0, 200.0, 200.0, 25.0, 25.0, 60.0,
-                                   150.0, 8.0, 8.0, 100.0, 100.0, 10.0, 10.0, 100.0, 30.0, 30.0, 25.0, 40.0];        // the same rule, the same way, within this: one sign
+                                   150.0, 8.0, 8.0, 100.0, 100.0, 10.0, 10.0, 100.0, 30.0, 30.0, 25.0, 40.0,
+                                   150.0, 150.0, 150.0, 150.0, 150.0, 150.0,
+                                   // (the plaques are never candidates of their own: each rides on its warning's Cand, so the
+                                   // two are kept or thinned together; the gaps here are for the table's sake)
+                                   8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0, 8.0];        // the same rule, the same way, within this: one sign
 const ALONG_STEPS_M: [f64; 5] = [0.0, 2.0, 4.0, 6.0, 8.0];  // a blocked spot: tried farther along
 const OUT_STEP_M: f64 = 0.5;
 const OUT_MAX_M: f64 = 2.0;
@@ -139,6 +156,7 @@ struct Road {
     living: bool,
     foot: bool,
     cycle: bool,
+    limit: f64,     // km/h, the posted limit the traffic drives at (meta column 6), 0: not known
 }
 
 struct Edge {
@@ -210,6 +228,8 @@ struct Cand {
     xy: [f64; 2],
     dir: [f64; 2],
     side: Option<f64>,      // None: the kerb side; Some(1.0) the right of the travel, Some(-1.0) the left
+    plaque: Option<u8>,     // a plaque's rule under this sign, on its pole (the MUTCD's advisory speed)
+    alone: bool,            // on a pole of its own whatever the country's order (the MUTCD's chevrons, a board apiece)
 }
 
 /// One sign: its spot, the direction of the traffic it faces, its rule, size class (0 town, 1 country, 2 major road),
@@ -224,6 +244,8 @@ pub struct Sign {
     pub urban: bool,
     pub pole: usize,
     pub slot: usize,        // 0: the top of its pole
+    pub plaque: bool,       // a plaque under the sign before it in plan's list: it goes where that sign goes, right below it
+    pub alone: bool,
 }
 
 pub struct Input<'a> {
@@ -359,7 +381,7 @@ fn cand(net: &Net, rule: u8, road: usize, s: f64, fwd: bool, back: bool) -> Cand
         ^ (rule as u64) ^ ((fwd as u64) << 8);
     let total = net.roads[road].s[net.roads[road].b - net.roads[road].a - 1];
     let dir = net.chord(road, (s - 3.0).max(0.0), (s + 3.0).min(total), fwd);
-    Cand { rule, road, s, fwd, back, key, xy, dir, side: None }
+    Cand { rule, road, s, fwd, back, key, xy, dir, side: None, plaque: None, alone: false }
 }
 
 /// The arc length on edge e's road at u m from the edge's start in its direction of travel.
@@ -546,20 +568,29 @@ fn one_ways(net: &Net, ends: &HashMap<i64, usize>, incoming: &HashMap<i64, Vec<u
 /// Signs sharing poles: the greedy groups of signs of the same size class facing the same way within `join` m of the first of
 /// them, at most `max` to a pole, ordered from the top by the rule's place in the country's order; each group moves to its first
 /// sign's spot. The rest keep PANEL_GAP_M from every pole and from each other. Poles are numbered in the order they are made.
+/// A plaque (Sign::plaque) goes with the sign before it, right under it, and counts towards `max`; it starts and joins no group
+/// itself. A sign `alone` neither.
 fn poles(signs: Vec<Sign>, pole: &[f64; N_POLE]) -> Vec<Sign> {
     let (max, join) = (pole[RULES].max(1.0) as usize, pole[RULES + 1]);
     let n = signs.len();
     let rank = |i: usize| pole[signs[i].rule as usize];
+    let weight = |i: usize| if i + 1 < n && signs[i + 1].plaque { 2 } else { 1 };     // the sign and its plaque
+    let free = |i: usize| !signs[i].plaque && !signs[i].alone && rank(i) >= 0.0;
     let mut taken = vec![false; n];
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for i in 0..n {
-        if taken[i] || rank(i) < 0.0 { continue; }
+        if taken[i] || !free(i) { continue; }
         let mut g = vec![i];
+        let mut w = weight(i);
         for j in i + 1..n {
-            if g.len() >= max { break; }
-            if taken[j] || rank(j) < 0.0 || signs[j].size != signs[i].size || dot(signs[j].dir, signs[i].dir) < 0.95 { continue; }
+            if w >= max { break; }
+            if taken[j] || !free(j) || w + weight(j) > max || signs[j].size != signs[i].size
+                || dot(signs[j].dir, signs[i].dir) < 0.95 { continue; }
             let (dx, dy) = (signs[j].xy[0] - signs[i].xy[0], signs[j].xy[1] - signs[i].xy[1]);
-            if dx * dx + dy * dy <= join * join { g.push(j); }
+            if dx * dx + dy * dy <= join * join {
+                g.push(j);
+                w += weight(j);
+            }
         }
         if g.len() > 1 {
             for &m in &g { taken[m] = true; }
@@ -571,28 +602,29 @@ fn poles(signs: Vec<Sign>, pole: &[f64; N_POLE]) -> Vec<Sign> {
         let mut order = g.clone();
         order.sort_by(|&x, &y| rank(x).partial_cmp(&rank(y)).unwrap().then(signs[x].rule.cmp(&signs[y].rule)));
         let first = &signs[g[0]];
-        for (slot, &m) in order.iter().enumerate() {
-            let mut s = signs[m].clone();
-            s.xy = first.xy;
-            s.dir = first.dir;
-            s.road = first.road;
-            s.slot = slot;
-            out.push(s);
+        let base = out.len();
+        for &m in &order {
+            for one in &signs[m..m + weight(m)] {
+                let mut s = one.clone();
+                s.xy = first.xy;
+                s.dir = first.dir;
+                s.road = first.road;
+                s.slot = out.len() - base;
+                s.pole = base;
+                out.push(s);
+            }
         }
-        let base = out.len() - order.len();
-        for k in 0..order.len() { out[base + k].pole = base; }
     }
     let mut singles: Vec<Sign> = Vec::new();
     for i in 0..n {
-        if taken[i] { continue; }
+        if taken[i] || signs[i].plaque { continue; }
         let s = &signs[i];
         let near = |o: &Sign| dot(o.dir, s.dir) > SAME_WAY_COS && (o.xy[0] - s.xy[0]).sq() + (o.xy[1] - s.xy[1]).sq() < PANEL_GAP_M * PANEL_GAP_M;
         if out.iter().any(near) || singles.iter().any(near) { continue; }
-        singles.push(s.clone());
+        singles.extend(signs[i..i + weight(i)].iter().cloned());
     }
     for mut s in singles {
-        s.pole = out.len();
-        s.slot = 0;
+        (s.pole, s.slot) = match out.last() { Some(o) if s.plaque => (o.pole, o.slot + 1), _ => (out.len(), 0) };
         out.push(s);
     }
     out
@@ -612,7 +644,8 @@ pub fn plan(a: &Input) -> Vec<Sign> {
         let flags = if a.meta.ncols() > 5 { a.meta[[r, 5]] as i64 } else { 0 };
         let road = Road { a: p, b: q, s, hw: a.meta[[r, 0]], dir: a.meta[[r, 1]] as i64, rank: a.meta[[r, 2]] as i64,
                           urban: a.meta[[r, 3]] != 0.0, link: a.meta[[r, 4]] != 0.0, ring: flags & FLAG_RING != 0,
-                          living: flags & FLAG_LIVING != 0, foot: flags & FLAG_FOOT != 0, cycle: flags & FLAG_CYCLE != 0 };
+                          living: flags & FLAG_LIVING != 0, foot: flags & FLAG_FOOT != 0, cycle: flags & FLAG_CYCLE != 0,
+                          limit: if a.meta.ncols() > 6 { a.meta[[r, 6]] } else { 0.0 } };
         let total = if q >= p + 2 { road.s[q - p - 1] } else { 0.0 };
         net.roads.push(road);
         if total < 1.0 { continue; }
@@ -650,7 +683,7 @@ pub fn plan(a: &Input) -> Vec<Sign> {
     no_entry(&net, &incoming, &outgoing, &mut cands);
     dead_ends(&net, &ends, &outgoing, &open, &mut cands);
     crossings(&net, &a.crossings, &mut cands);
-    curves(&net, &a.params, &mut cands);
+    if a.params[11] > 0.0 { mutcd::curves(&net, &a.params, &mut cands); } else { curves(&net, &a.params, &mut cands); }
     roundabouts(&net, &a.params, &mut cands);
     signal_warnings(&net, &a.signals, &a.params, &mut cands);
     motorways(&net, &ends, &incoming, &outgoing, &a.params, &mut cands);
@@ -728,15 +761,20 @@ pub fn plan(a: &Input) -> Vec<Sign> {
             continue;
         }
         let size = if rd.urban { 0 } else if rd.rank >= PRIMARY { 2 } else { 1 };
-        out.push(Sign { xy: q, dir: t, rule: c.rule, size, road: road_xy, urban: rd.urban, pole: 0, slot: 0 });
+        out.push(Sign { xy: q, dir: t, rule: c.rule, size, road: road_xy, urban: rd.urban, pole: 0, slot: 0, plaque: false,
+                        alone: c.alone });
+        if let Some(r) = c.plaque {
+            out.push(Sign { xy: q, dir: t, rule: r, size, road: road_xy, urban: rd.urban, pole: 0, slot: 0, plaque: true,
+                            alone: false });
+        }
     }
     let out = poles(out, &a.pole);
     out.into_iter().filter(|o| o.xy[0] >= a.bx[0] && o.xy[0] < a.bx[2] && o.xy[1] >= a.bx[1] && o.xy[1] < a.bx[3]).collect()
 }
 
 /// The road signs of a box (x0, y0, x1, y1). Roads, junctions and bridge / tunnel ranges as speed_sign_place's; crossings
-/// (c, 2) points on the roads' centre lines, signals the same for traffic signals; meta (r, 6) as speed_sign_place's with the flags
-/// (FLAG_RING, FLAG_LIVING, FLAG_FOOT, FLAG_CYCLE) in column 5; params: see N_PARAMS; open_ends (o, 2) where a road goes on unpaved. lateral: m from the
+/// (c, 2) points on the roads' centre lines, signals the same for traffic signals; meta (r, 6 or 7) as speed_sign_place's with the flags
+/// (FLAG_RING, FLAG_LIVING, FLAG_FOOT, FLAG_CYCLE) in column 5 and the posted limit km/h (0: not known) in column 6; params: see N_PARAMS; open_ends (o, 2) where a road goes on unpaved. lateral: m from the
 /// carriageway's edge to the sign's near edge [town, country]; widest: m, the widest sign's width.
 /// avoid (n, 4): the speed-limit signs (x, y, travel x, travel y); pole: see N_POLE; pois (n, 5): see POI_GIVE_WAY.
 /// Returns (k, 11) [x, y, travel x, travel y, rule, size class, road x, road y, urban, pole, slot].
@@ -815,6 +853,7 @@ pub fn outline(shape: i64) -> Vec<[f64; 2]> {
         }
         5 => round_poly(&[[0.97, 0.97], [-0.97, 0.97], [-0.97, -0.97], [0.97, -0.97]], 0.10),
         6 => round_poly(&[[0.97, 0.25], [-0.97, 0.25], [-0.97, -0.25], [0.97, -0.25]], 0.04),     // a long board, four times as wide as high
+        7 => round_poly(&[[0.735, 0.98], [-0.735, 0.98], [-0.735, -0.98], [0.735, -0.98]], 0.06),  // an upright board, 3 wide to 4 high (the MUTCD's W1-8)
         _ => (0..32).map(|k| {
             let a = k as f64 * std::f64::consts::TAU / 32.0;
             [0.99 * a.dcos(), 0.99 * a.dsin()]
@@ -918,7 +957,7 @@ mod tests {
             con_id: Array1::from(id), con_off: Array1::from(co) }
     }
 
-    const PARAMS: [f64; N_PARAMS] = [150.0, 55.0, 60.0, 3.0, 100.0, 150.0, 40.0, 50.0, 70.0, 40.0, 0.8];
+    const PARAMS: [f64; N_PARAMS] = [150.0, 55.0, 60.0, 3.0, 100.0, 150.0, 40.0, 50.0, 70.0, 40.0, 0.8, 0.0, 16.09, 24.14, 182.88];
 
     fn run(t: &T, cross: Array2<f64>, open: Array2<f64>, left: bool) -> Vec<Sign> {
         run_x(t, cross, none(), open, left)
@@ -951,6 +990,12 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn run_q(t: &T, cross: Array2<f64>, signals: Array2<f64>, open: Array2<f64>, avoid: Array2<f64>, pole: [f64; N_POLE],
              pois: Array2<f64>, left: bool) -> Vec<Sign> {
+        run_r(t, cross, signals, open, avoid, pole, pois, left, PARAMS)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_r(t: &T, cross: Array2<f64>, signals: Array2<f64>, open: Array2<f64>, avoid: Array2<f64>, pole: [f64; N_POLE],
+             pois: Array2<f64>, left: bool, params: [f64; N_PARAMS]) -> Vec<Sign> {
         let skip = Array2::<f64>::zeros((0, 2));
         let skip_off = Array1::<i64>::zeros(t.off.len());
         let poly = Array2::<f64>::zeros((0, 2));
@@ -959,7 +1004,7 @@ mod tests {
                       con_id: t.con_id.view(), con_off: t.con_off.view(), skip: skip.view(), skip_off: skip_off.view(),
                       crossings: cross.view(), signals: signals.view(), open_ends: open.view(), pois: pois.view(), avoid: avoid.view(), poly: poly.view(),
                       poly_off: poly_off.view(), bx: [-1e4, -1e4, 1e4, 1e4], left_hand: left, lateral: [0.5, 1.2],
-                      widest: 0.75, params: PARAMS, pole: pole })
+                      widest: 0.75, params, pole })
     }
 
     fn none() -> Array2<f64> { Array2::zeros((0, 2)) }
@@ -1394,7 +1439,7 @@ mod tests {
 
     #[test]
     fn outlines_are_counter_clockwise_and_in_the_cell() {
-        for shape in 0..7 {
+        for shape in 0..8 {
             let o = outline(shape);
             let area: f64 = (0..o.len()).map(|i| {
                 let (a, b) = (o[i], o[(i + 1) % o.len()]);
@@ -1403,5 +1448,204 @@ mod tests {
             assert!(area > 0.0, "shape {shape}");
             assert!(o.iter().all(|p| p[0].abs() <= 1.0 && p[1].abs() <= 1.0), "shape {shape}");
         }
+    }
+
+    // ---- the MUTCD's curve rules (mutcd.rs) ----
+
+    const MPH: f64 = 1.609344;
+
+    /// The roads with the posted limit (km/h) in a 7th meta column.
+    fn with_limit(t: T, kmh: f64) -> T {
+        let n = t.meta.nrows();
+        let mut m = Array2::<f64>::zeros((n, 7));
+        for r in 0..n {
+            for c in 0..6 { m[[r, c]] = t.meta[[r, c]]; }
+            m[[r, 6]] = kmh;
+        }
+        T { meta: m, ..t }
+    }
+
+    fn mutcd_params() -> [f64; N_PARAMS] {
+        let mut p = PARAMS;
+        p[11] = 1.0;
+        p
+    }
+
+    fn us(t: &T) -> Vec<Sign> { us_poles(t, all_alone()) }
+
+    fn us_poles(t: &T, pole: [f64; N_POLE]) -> Vec<Sign> {
+        run_r(t, none(), none(), none(), none4(), pole, Array2::zeros((0, 5)), false, mutcd_params())
+    }
+
+    /// The US order: the warnings (curves, turns, chevrons) on top, the plaques under them, two to a pole.
+    fn us_order() -> [f64; N_POLE] {
+        let mut p = [-1.0; N_POLE];
+        for r in [CURVE_RIGHT, CURVE_LEFT, DOUBLE_RIGHT, DOUBLE_LEFT, CHEVRON_RIGHT, CHEVRON_LEFT] { p[r as usize] = 0.0; }
+        for r in TURN_RIGHT..=WINDING_LEFT { p[r as usize] = 0.0; }
+        for r in ADVISORY_BASE..ADVISORY_BASE + ADVISORY_N { p[r as usize] = 1.0; }
+        p[RULES] = 2.0;
+        p[RULES + 1] = 12.0;
+        p
+    }
+
+    fn plaques(s: &[Sign]) -> Vec<&Sign> { s.iter().filter(|x| x.rule >= ADVISORY_BASE).collect() }
+
+    fn mph_of(x: &Sign) -> f64 { (x.rule - ADVISORY_BASE + 1) as f64 * 5.0 }
+
+    /// East 300 m, a left arc of radius r (90 degrees), north 300 m.
+    fn bend(r: f64) -> Vec<[f64; 2]> {
+        let mut line: Vec<[f64; 2]> = vec![[-300.0, 0.0]];
+        line.extend(arc(-r, r, r, -90.0, 0.0));
+        line.push([0.0, 300.0]);
+        line
+    }
+
+    /// A left quarter circle of radius r from (-r, 0) heading east to (0, r) heading north, in 1 degree steps (arc()'s 5
+    /// degree chords would read sharper: a 30 m window catching three of their corners).
+    fn fine_arc(r: f64) -> Vec<[f64; 2]> {
+        (0..=90).map(|k| { let t = (k as f64 - 90.0).to_radians(); [-r + r * t.dcos(), r + r * t.dsin()] }).collect()
+    }
+
+    #[test]
+    fn advisory_speeds_and_distances_by_the_mutcds_tables() {
+        assert_eq!(mutcd::advisory_mph(25.0), 15.0);
+        assert!((35.0..=40.0).contains(&mutcd::advisory_mph(120.0)));
+        assert_eq!(mutcd::advisory_mph(3.0), 5.0, "at least 5 mph");
+        assert!((mutcd::spacing_m(15.0) - 40.0 * 0.3048).abs() < 1e-9 && (mutcd::spacing_m(65.0) - 200.0 * 0.3048).abs() < 1e-9);
+        // 55 mph to 15 mph: 2.5 V + (V^2 - Va^2) / 20 - 250 ft, V and Va ft/s
+        let d = mutcd::advance_m(55.0, 15.0) / 0.3048;
+        assert!((d - 252.8).abs() < 1.0, "{d}");
+        assert!((mutcd::advance_m(30.0, 25.0) - 100.0 * 0.3048).abs() < 1e-9, "at least 100 ft");
+    }
+
+    #[test]
+    fn a_tight_bend_at_55_gets_turn_advisory_and_chevrons_each_way() {
+        let s = us(&with_limit(country(&bend(25.0), 0.0, 4.0), 55.0 * MPH));
+        let (l, r) = (of(&s, TURN_LEFT), of(&s, TURN_RIGHT));
+        assert_eq!((l.len(), r.len()), (1, 1), "{s:?}");
+        assert!(l[0].dir[0] > 0.99 && l[0].xy[0] < -25.0 - 50.0, "eastbound, before the bend: {:?}", l[0]);
+        assert!(r[0].dir[1] < -0.99 && r[0].xy[1] > 25.0 + 50.0, "southbound, before the bend: {:?}", r[0]);
+        // eastbound: 252.8 ft (77 m) before the curve's start
+        assert!((l[0].xy[0] - (-25.0 - 77.0)).abs() < 8.0, "{:?}", l[0]);
+        let pl = plaques(&s);
+        assert_eq!(pl.len(), 2, "{s:?}");
+        for x in &pl {
+            assert!(mph_of(x) == 15.0 || mph_of(x) == 20.0, "{x:?}");
+            let w = if x.dir[0] > 0.0 { l[0] } else { r[0] };
+            assert_eq!((x.xy, x.dir, x.pole), (w.xy, w.dir, w.pole), "on its warning's pole");
+            assert_eq!(x.slot, w.slot + 1, "right under it");
+        }
+        let (cl, cr) = (of(&s, CHEVRON_LEFT), of(&s, CHEVRON_RIGHT));
+        assert!(cl.len() >= 3 && cr.len() >= 3, "{s:?}");
+        for c in cl.iter().chain(cr.iter()) {
+            let d = ((c.xy[0] + 25.0).sq() + (c.xy[1] - 25.0).sq()).sqrt();
+            assert!(d > 25.0 + 4.0, "on the outside of the bend: {c:?} is {d} m from its centre");
+        }
+        assert!(s.iter().all(|x| [TURN_LEFT, TURN_RIGHT, CHEVRON_LEFT, CHEVRON_RIGHT].contains(&x.rule) || x.rule >= ADVISORY_BASE),
+                "{s:?}");
+        // the chevrons each on a pole of their own, though the order would stack warnings
+        let s = us_poles(&with_limit(country(&bend(25.0), 0.0, 4.0), 55.0 * MPH), us_order());
+        for p in poles_of(&s) {
+            assert!(p.len() == 1 || (p.len() == 2 && p[1] >= ADVISORY_BASE && p[0] < ADVISORY_BASE), "{s:?}");
+        }
+        assert_eq!(poles_of(&s).iter().filter(|p| p.len() == 2).count(), 2, "{s:?}");
+    }
+
+    #[test]
+    fn the_plaque_stands_under_its_warning_on_one_pole_whatever_the_order() {
+        let t = with_limit(country(&bend(25.0), 0.0, 4.0), 55.0 * MPH);
+        let mut flipped = us_order();
+        for r in ADVISORY_BASE..ADVISORY_BASE + ADVISORY_N { flipped[r as usize] = -1.0; }     // a plaque group not in the order
+        for (pole, max) in [(us_order(), 2.0), (us_order(), 1.0), (all_alone(), 3.0), (flipped, 2.0)] {
+            let mut pole = pole;
+            pole[RULES] = max;
+            let s = us_poles(&t, pole);
+            let w: Vec<_> = s.iter().filter(|x| x.rule == TURN_LEFT || x.rule == TURN_RIGHT).collect();
+            assert_eq!((w.len(), plaques(&s).len()), (2, 2), "{s:?}");
+            for x in plaques(&s) {
+                let h = w.iter().find(|h| h.pole == x.pole).expect("a plaque on its warning's pole");
+                assert_eq!((x.xy, x.slot), (h.xy, h.slot + 1), "{s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn gentle_bends_and_unknown_limits_get_no_mutcd_signs() {
+        let mut gentle: Vec<[f64; 2]> = vec![[-300.0, 0.0]];
+        gentle.extend(arc(-50.0, 300.0, 300.0, -90.0, 0.0));
+        gentle.push([250.0, 600.0]);
+        assert!(us(&with_limit(country(&gentle, 0.0, 4.0), 55.0 * MPH)).is_empty(), "radius 300 m at 55 mph");
+        assert!(us(&country(&bend(25.0), 0.0, 4.0)).is_empty(), "no limit column");
+        assert!(us(&with_limit(country(&bend(25.0), 0.0, 4.0), 0.0)).is_empty(), "limit 0: not known");
+        // 40 mph and a 120 m radius: advisory 35-40, under 10 mph off the limit
+        let mut wide: Vec<[f64; 2]> = vec![[-300.0, 0.0]];
+        wide.extend(fine_arc(120.0));
+        wide.push([0.0, 420.0]);
+        assert!(us(&with_limit(country(&wide, 0.0, 4.0), 40.0 * MPH)).is_empty());
+        // in town under 40 mph posted: none; a residential road: none
+        let town = roads_x(&[(&bend(25.0), 0.0, 4.0, [1, 2], 1.0, 0, 0.0)]);
+        assert!(us(&with_limit(town, 35.0 * MPH)).is_empty(), "a town street's corner");
+        assert!(us(&with_limit(country(&bend(25.0), 0.0, 2.0), 55.0 * MPH)).is_empty(), "under the least rank");
+    }
+
+    #[test]
+    fn a_milder_bend_gets_a_curve_sign_not_a_turn() {
+        // radius 120 m at 55 mph: advisory 35-40 (15-20 under): Curve (over 30 mph), and chevrons 120 ft apart
+        let mut wide: Vec<[f64; 2]> = vec![[-400.0, 0.0]];
+        wide.extend(fine_arc(120.0));
+        wide.push([0.0, 520.0]);
+        let s = us(&with_limit(country(&wide, 0.0, 4.0), 55.0 * MPH));
+        assert_eq!((of(&s, CURVE_LEFT).len(), of(&s, CURVE_RIGHT).len()), (1, 1), "{s:?}");
+        assert!(of(&s, TURN_LEFT).is_empty() && of(&s, TURN_RIGHT).is_empty(), "{s:?}");
+        assert!(plaques(&s).len() == 2 && plaques(&s).iter().all(|x| (35.0..=40.0).contains(&mph_of(x))), "{s:?}");
+        assert!(s.iter().all(|x| [CURVE_LEFT, CURVE_RIGHT, CHEVRON_LEFT, CHEVRON_RIGHT].contains(&x.rule) || x.rule >= ADVISORY_BASE),
+                "{s:?}");
+    }
+
+    #[test]
+    fn an_s_of_two_tight_bends_is_one_reverse_turn_each_way() {
+        let mut line: Vec<[f64; 2]> = vec![[-300.0, 0.0]];
+        line.extend(arc(-25.0, 25.0, 25.0, -90.0, 0.0));           // left, ends at (0, 25) heading north
+        line.push([0.0, 125.0]);                                   // 100 m north
+        line.extend(arc(25.0, 125.0, 25.0, 180.0, 90.0));          // right, back to heading east at (25, 150)
+        line.push([325.0, 150.0]);
+        let s = us(&with_limit(country(&line, 0.0, 4.0), 55.0 * MPH));
+        // eastbound left then right; westbound the second bend first, reversed: left then right too
+        let r = of(&s, REVERSE_TURN_LEFT);
+        assert_eq!((r.len(), of(&s, REVERSE_TURN_RIGHT).len()), (2, 0), "{s:?}");
+        assert!(r.iter().any(|x| x.dir[0] > 0.99 && x.xy[0] < -50.0) && r.iter().any(|x| x.dir[0] < -0.99 && x.xy[0] > 50.0), "{s:?}");
+        for r in [TURN_LEFT, TURN_RIGHT, CURVE_LEFT, CURVE_RIGHT, DOUBLE_LEFT, DOUBLE_RIGHT, WINDING_LEFT, WINDING_RIGHT] {
+            assert!(of(&s, r).is_empty(), "{s:?}");
+        }
+        assert_eq!(plaques(&s).len(), 2, "{s:?}");
+        // chevrons on both curves, each way: on the right of the first eastbound curve, on the left of the second
+        assert!(of(&s, CHEVRON_LEFT).len() >= 6 && of(&s, CHEVRON_RIGHT).len() >= 6, "{s:?}");
+    }
+
+    #[test]
+    fn three_alternating_bends_are_a_winding_road() {
+        let mut line: Vec<[f64; 2]> = vec![[-300.0, 0.0]];
+        line.extend(arc(-25.0, 25.0, 25.0, -90.0, 0.0));           // left to north at (0, 25)
+        line.push([0.0, 105.0]);
+        line.extend(arc(25.0, 105.0, 25.0, 180.0, 90.0));          // right to east at (25, 130)
+        line.push([105.0, 130.0]);
+        line.extend(arc(105.0, 155.0, 25.0, -90.0, 0.0));          // left to north at (130, 155)
+        line.push([130.0, 455.0]);
+        let s = us(&with_limit(country(&line, 0.0, 4.0), 55.0 * MPH));
+        assert_eq!((of(&s, WINDING_LEFT).len(), of(&s, WINDING_RIGHT).len()), (1, 1), "{s:?}");
+        assert!(of(&s, WINDING_LEFT)[0].dir[0] > 0.99 && of(&s, WINDING_RIGHT)[0].dir[1] < -0.99, "{s:?}");
+        assert_eq!(plaques(&s).len(), 2, "{s:?}");
+        assert!(s.iter().all(|x| [WINDING_LEFT, WINDING_RIGHT, CHEVRON_LEFT, CHEVRON_RIGHT].contains(&x.rule)
+                             || x.rule >= ADVISORY_BASE), "{s:?}");
+    }
+
+    #[test]
+    fn mutcd_off_leaves_the_european_signs_as_they_were() {
+        let plain = country(&bend(25.0), 0.0, 4.0);
+        let a: Vec<String> = run(&plain, none(), none(), false).iter().map(|s| format!("{s:?}")).collect();
+        let b: Vec<String> = run(&with_limit(country(&bend(25.0), 0.0, 4.0), 55.0 * MPH), none(), none(), false)
+            .iter().map(|s| format!("{s:?}")).collect();
+        assert_eq!(a, b);
+        assert!(!a.is_empty() && run(&plain, none(), none(), false).iter().all(|x| x.rule < TURN_RIGHT));
     }
 }

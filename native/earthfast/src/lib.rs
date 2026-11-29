@@ -8030,6 +8030,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_mouth_aprons, m)?)?;
     // 669 (668 is dev's Earth Radio): shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal
     // hoods and t1k round 4's shared shell cuts at diverging lanes (tunnelchain.rs), on dev's 668
-    m.add("VERSION", 669)?;
+    // 670: road_sign_place's MUTCD curve rules (roadsigns/mutcd.rs: W1-1 to W1-5 with the W13-1P plaque, W1-8; params 15,
+    // meta column 6 the posted limit)
+    m.add("VERSION", 670)?;
     Ok(())
 }

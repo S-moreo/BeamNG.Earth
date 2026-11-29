@@ -124,6 +124,7 @@ fn narrowing(net: &Net, ends: &HashMap<i64, usize>, outgoing: &HashMap<i64, Vec<
 
 /// Chevron boards on the outside of a sharp bend (p[8] degrees within p[9] m), CHEVRON_N across it, pointing the way it turns.
 fn chevrons(net: &Net, p: &[f64; N_PARAMS], out: &mut Vec<Cand>) {
+    if p[11] > 0.0 { return; }      // (the MUTCD's chevrons: mutcd.rs)
     for e in 0..net.edges.len() {
         let ed = &net.edges[e];
         let rd = &net.roads[ed.road];

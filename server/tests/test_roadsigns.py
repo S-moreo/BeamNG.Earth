@@ -40,7 +40,7 @@ class Tables(unittest.TestCase):
             self.assertLessEqual(set(row["order"]), groups, code)
 
     def test_the_first_wave_and_nowhere_else(self):
-        for code in ("UA", "cz", "PL", "DE", "SE", "bg"):
+        for code in ("UA", "cz", "PL", "DE", "SE", "bg", "us"):
             self.assertIsNotNone(roadsigns.system(code), code)
         with patch.object(roadsigns, "NL_ON", False):
             self.assertIsNone(roadsigns.system("NL"))
@@ -56,24 +56,37 @@ class Tables(unittest.TestCase):
 class Rules(unittest.TestCase):
     def test_the_rule_numbers_are_the_kernels(self):
         _, systems, by_id = roadsigns.tables()
-        self.assertEqual(len(systems["rules"]), 27)
-        self.assertEqual(len(set(systems["rules"])), 27)
+        self.assertEqual(len(systems["rules"]), 46)
+        self.assertEqual(len(set(systems["rules"])), 46)
         names = ["reg.no_entry", "info.dead_end", "info.crossing_right", "warn.curve_right", "warn.curve_left",
                  "warn.double_right", "warn.double_left", "warn.roundabout", "mand.roundabout", "warn.signals",
                  "info.motorway", "info.motorway_end", "info.living_street", "info.living_street_end", "info.oneway",
                  "warn.narrow_both", "warn.chevron_right", "warn.chevron_left", "warn.side_right", "warn.side_left",
                  "prio.give_way", "prio.stop", "info.tunnel", "info.pedestrian_zone", "mand.bicycle", "info.bus_stop",
-                 "info.parking"]
+                 "info.parking", "warn.turn_right", "warn.turn_left", "warn.reverse_turn_right", "warn.reverse_turn_left",
+                 "warn.winding_right", "warn.winding_left"] + [f"plaque.advisory_{v}" for v in range(5, 70, 5)]
         self.assertEqual(systems["rules"], names)
 
     def test_every_threshold_is_given_and_a_country_may_override(self):
         _, systems, _ = roadsigns.tables()
         self.assertEqual(set(systems["params"]), set(roadsigns.PARAM_KEYS))
         base = roadsigns.params({})
-        self.assertEqual(len(base), 11)
+        self.assertEqual(len(base), 15)
         over = roadsigns.params({"params": {"warn_m": 200}})
         self.assertEqual(over[0], 200.0)
         self.assertEqual(over[1:], base[1:])
+
+    def test_the_us_has_the_mutcd_curve_signs_alone(self):
+        roles, systems, by_id = roadsigns.tables()
+        us = roadsigns.system("US")
+        self.assertEqual(roadsigns.params(us)[roadsigns.PARAM_KEYS.index("mutcd")], 1.0)
+        self.assertEqual(roadsigns.params({})[roadsigns.PARAM_KEYS.index("mutcd")], 0.0)
+        shown = {us["roles"].get(r, r) for r in us["only"]}
+        self.assertTrue(all(by_id[r][1]["group"] in ("warning", "board", "plaque") for r in shown), shown)
+        self.assertEqual(by_id["warn.chevron_right_us"][1]["shape"], "portrait")
+        for code, row in systems["countries"].items():
+            if code != "US":
+                self.assertFalse(roadsigns.params(row)[roadsigns.PARAM_KEYS.index("mutcd")], code)
 
     def test_ukraine_has_no_living_street_signs(self):
         _, systems, by_id = roadsigns.tables()
@@ -97,18 +110,24 @@ class Rules(unittest.TestCase):
         import islands
         ring = islands.ring_directions(
             [(fid, types.SimpleNamespace(oneway=bool(r[2][1]), dir=int(r[2][1])), r[1], 0.0) for fid, r in rows.items()], False)
-        got = {id(r[0]): (m, f) for r, m, f in roadsigns.with_flags(rows, set(), ring)}
+        got = {id(r[0]): (m, f) for r, m, f, _lim in roadsigns.with_flags(rows, set(), ring)}
         flags = {fid: got[id(rows[fid][0])][1] for fid in rows}
         self.assertEqual({k for k, v in flags.items() if v & roadsigns.FLAG_RING}, {"a", "b", "c", "d"})
         self.assertEqual(flags["in"], 0)
 
     def test_a_living_street_ranks_as_a_street(self):
         rows = {"x": (np.zeros((2, 2)), np.array([[0.0, 0.0], [50.0, 0.0]]), (3.0, 0.0, 0.0, 1.0, 0.0), [], [], [])}
-        (row, meta, flags), = roadsigns.with_flags(rows, {"x"}, {})
+        (row, meta, flags, _lim), = roadsigns.with_flags(rows, {"x"}, {})
         self.assertEqual(flags, roadsigns.FLAG_LIVING)
         self.assertGreaterEqual(meta[2], 1.0)
-        (row, meta, flags), = roadsigns.with_flags(rows, set(), {})
+        (row, meta, flags, _lim), = roadsigns.with_flags(rows, set(), {})
         self.assertEqual((flags, meta[2]), (0, 0.0))
+
+    def test_the_limit_is_the_lowest_posted_in_kmh(self):
+        self.assertAlmostEqual(roadsigns.limit_kmh([(0.0, 55.0), (0.6, 45.0)], True), 45.0 * 1.609344)
+        self.assertEqual(roadsigns.limit_kmh([(0.0, 80.0)], False), 80.0)
+        self.assertEqual(roadsigns.limit_kmh([(0.0, 0.0)], True), 0.0)
+        self.assertEqual(roadsigns.limit_kmh([], True), 0.0)
 
 
 class Poles(unittest.TestCase):

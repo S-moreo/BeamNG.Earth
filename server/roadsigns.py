@@ -22,11 +22,11 @@ import roads
 import signroads
 import speedsigns
 
-KERNEL = 162                    # earthfast VERSION with road_sign_place / road_sign_mesh
+KERNEL = 670                    # earthfast VERSION with road_sign_place / road_sign_mesh (670: the MUTCD curve signs)
 ON = os.environ.get("BNE_ROADSIGNS", "off") == "on"
 NL_ON = os.environ.get("BNE_NL_ROADSIGNS", "off") == "on"
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-SHAPES = {"circle": 0, "tri_up": 1, "tri_down": 2, "diamond": 3, "octagon": 4, "square": 5, "rect": 6}
+SHAPES = {"circle": 0, "tri_up": 1, "tri_down": 2, "diamond": 3, "octagon": 4, "square": 5, "rect": 6, "portrait": 7}
 METAL = "bne_exit_metal"
 FLAG_RING, FLAG_LIVING, FLAG_FOOT, FLAG_CYCLE = 1, 2, 4, 8     # roadsigns.rs
 POI_GIVE_WAY, POI_STOP, POI_BUS_STOP, POI_PARKING, POI_TUNNEL = 0, 1, 2, 3, 4
@@ -36,7 +36,8 @@ PRIVATE = {"private", "no", "customers", "permit", "delivery"}        # a car pa
 TUNNEL_MIN_M = 80.0            # a shorter tunnel is not signed
 PATH_HALF_M = 1.5
 PARAM_KEYS = ("warn_m", "curve_turn_deg", "curve_window_m", "curve_min_rank", "double_gap_m", "motorway_end_m",
-              "living_min_m", "min_before_m", "chevron_turn_deg", "chevron_window_m", "narrow_ratio")
+              "living_min_m", "min_before_m", "chevron_turn_deg", "chevron_window_m", "narrow_ratio", "mutcd",
+              "mutcd_warn_diff_kmh", "mutcd_chevron_diff_kmh", "mutcd_sequence_gap_m")
 _lock = threading.Lock()
 OPEN_CLASSES = {"track", "unknown"}     # a road ending on one of these goes on
 CROSSING_KINDS = {"zebra", "marked", "uncontrolled"}
@@ -196,7 +197,7 @@ def tunnel_portals(feats, own):
 
 
 def path_rows(feats, frame):
-    """{fid: (speed row, meta, flags)} of the pedestrian zones and cycle paths of a cell: roads cars do not drive, so not in the
+    """{fid: (speed row, meta, flags, limit 0)} of the pedestrian zones and cycle paths of a cell: roads cars do not drive, so not in the
     sign network, but they join it, and the sign for entering one stands on the road that leads to it. Kept on the cell."""
     key = (frame.lat0, frame.lon0)
     with _lock:
@@ -215,7 +216,7 @@ def path_rows(feats, frame):
                 e, n, _ = frame.geodetic_to_enu(line[:, 1], line[:, 0], 0.0)
                 cons = [(float(con.start[r]), str(con.value[r])) for r in con.rows(int(i))] if con is not None else []
                 row = (line, np.ascontiguousarray(np.column_stack([e, n]), np.float64), (PATH_HALF_M, 0.0, 0.0, 0.0, 0.0), cons, [], [])
-                got[str(feats.ids[i])] = (row, list(row[2]), PATH_CLASSES[str(cls[i])])
+                got[str(feats.ids[i])] = (row, list(row[2]), PATH_CLASSES[str(cls[i])], 0.0)
         with _lock:
             if len(memo) >= speedsigns.CELL_FRAMES:
                 memo.pop(next(iter(memo)))
@@ -275,9 +276,16 @@ def cell_rings(feats, frame, urban, widths, left_hand, mph, rows):
     return got
 
 
-def with_flags(rows, living, ring):
+def limit_kmh(lims, mph):
+    """The lowest posted limit (km/h) along a road of its speedsigns row's [(fraction, posted value)], 0: none known. The
+    lowest: a curve's warning goes by the drop from the limit to its advisory speed, and doubt is no sign."""
+    got = [v for _f, v in lims if v and v > 0]
+    return float(min(got)) * (1.609344 if mph else 1.0) if got else 0.0
+
+
+def with_flags(rows, living, ring, mph=True):
     """[(row, meta, flags)] of {fid: speedsigns row}: the roundabout rings (ring: {fid: way round}) and the living streets, a
-    living street ranked as a street."""
+    living street ranked as a street; meta carries the road's posted limit (limit_kmh) after the flags."""
     out = []
     for fid, row in rows.items():
         meta = list(row[2])
@@ -288,7 +296,7 @@ def with_flags(rows, living, ring):
         if fid in living:
             flags |= FLAG_LIVING
             meta[2] = max(meta[2], 1.0)
-        out.append((row, meta, flags))
+        out.append((row, meta, flags, limit_kmh(row[4], mph)))
     return out
 
 
@@ -300,13 +308,13 @@ def arrays(rows, box):
     con_at, con_id, con_off = [], [], [0]
     skip, skip_off = [], [0]
     ids = {}
-    for (line, pts, _m, cons, _lims, skips, *_zone), mt, fl in rows:      # (speedsigns rows: 7 fields since the zones)
+    for (line, pts, _m, cons, _lims, skips, *_zone), mt, fl, lim in rows:      # (speedsigns rows: 7 fields since the zones)
         if (pts[:, 0].max() < x0 - m or pts[:, 0].min() > x1 + m or pts[:, 1].max() < y0 - m or pts[:, 1].min() > y1 + m):
             continue
         ll.append(line)
         xy.append(pts)
         off.append(off[-1] + len(pts))
-        meta.append(list(mt) + [float(fl)])
+        meta.append(list(mt) + [float(fl), float(lim)])
         for f, c in cons:
             con_at.append(f)
             con_id.append(ids.setdefault(c, len(ids)))
@@ -317,7 +325,7 @@ def arrays(rows, box):
         return None
     f64 = lambda a, *shape: np.ascontiguousarray(np.asarray(a, np.float64).reshape(*shape))    # noqa: E731
     i64 = lambda a: np.ascontiguousarray(np.asarray(a, np.int64))                              # noqa: E731
-    return (f64(np.concatenate(xy), -1, 2), f64(np.concatenate(ll), -1, 2), i64(off), f64(meta, -1, 6), f64(con_at, -1),
+    return (f64(np.concatenate(xy), -1, 2), f64(np.concatenate(ll), -1, 2), i64(off), f64(meta, -1, 7), f64(con_at, -1),
             i64(con_id), i64(con_off), f64(skip, -1, 2), i64(skip_off))
 
 
@@ -373,7 +381,7 @@ def place(md, frame, box, context, left_hand, mph, sys_row):
         ring.update(cell_rings(feats, frame, context.urban, context.widths, left_hand, mph, own))
         paths.update(path_rows(feats, frame))
         portals.append(tunnel_portals(feats, own))
-    got = arrays(with_flags(rows, living, ring) + [v for k, v in paths.items() if k not in rows], box)
+    got = arrays(with_flags(rows, living, ring, mph) + [v for k, v in paths.items() if k not in rows], box)
     if got is None:
         return np.zeros((0, 11))
     pts, ll, off, meta, con_at, con_id, con_off, skip, skip_off = got
