@@ -249,6 +249,7 @@ pub struct Sign {
     pub slot: usize,        // 0: the top of its pole
     pub plaque: bool,       // a plaque under the sign before it in plan's list: it goes where that sign goes, right below it
     pub alone: bool,
+    pub travel: [f64; 2],   // the direction of the traffic it is for (dir where the face is square to the road)
 }
 
 pub struct Input<'a> {
@@ -611,6 +612,7 @@ fn poles(signs: Vec<Sign>, pole: &[f64; N_POLE]) -> Vec<Sign> {
                 let mut s = one.clone();
                 s.xy = first.xy;
                 s.dir = first.dir;
+                s.travel = first.travel;
                 s.road = first.road;
                 s.slot = out.len() - base;
                 s.pole = base;
@@ -634,30 +636,35 @@ fn poles(signs: Vec<Sign>, pole: &[f64; N_POLE]) -> Vec<Sign> {
     out
 }
 
-/// Two `alone` boards facing opposite ways (or nearly: each turned to its own traffic) within BACK_TO_BACK_M (the MUTCD
-/// chevrons: each direction's on the outside of the curve, so the other direction's stood beside it showing its back,
-/// 2026-11-29) go on one post, the second at the first's spot: road_sign_mesh draws the pair on the one pole, meeting at it
-/// in a V where their faces are turned.
+/// Two `alone` boards for opposite traffic within BACK_TO_BACK_M (the MUTCD chevrons: each direction's on the outside of
+/// the curve, so the other direction's stood beside it showing its back, 2026-11-29) go on one post, the second at the
+/// first's spot: road_sign_mesh draws the pair on the one pole, meeting at it in a V where their faces are turned (on a
+/// sharp curve the two faces, each to its own traffic, can be nearer square than opposite). Each is the other's nearest such
+/// board (mutcd::curves stands the two at one spot; a lone odd board at a set's end pairs with nothing rather than with the
+/// wrong twin).
 fn back_to_back(out: &mut [Sign]) {
     let n = out.len();
     let mut paired = vec![false; n];
-    for i in 0..n {
-        if paired[i] || !out[i].alone { continue; }
+    let nearest = |out: &[Sign], paired: &[bool], i: usize| -> Option<usize> {
         let mut best: Option<(usize, f64)> = None;
-        for j in i + 1..n {
-            if paired[j] || !out[j].alone || out[j].size != out[i].size || dot(out[j].dir, out[i].dir) > -0.3 { continue; }
+        for j in 0..n {
+            if j == i || paired[j] || !out[j].alone || out[j].size != out[i].size || dot(out[j].travel, out[i].travel) > -SAME_WAY_COS { continue; }
             let d2 = (out[j].xy[0] - out[i].xy[0]).sq() + (out[j].xy[1] - out[i].xy[1]).sq();
             if d2 <= BACK_TO_BACK_M * BACK_TO_BACK_M && best.map_or(true, |b| d2 < b.1) { best = Some((j, d2)); }
         }
-        if let Some((j, _)) = best {
-            let (xy, road, pole) = (out[i].xy, out[i].road, out[i].pole);
-            out[j].xy = xy;
-            out[j].road = road;
-            out[j].pole = pole;
-            out[j].slot = 0;
-            paired[i] = true;
-            paired[j] = true;
-        }
+        best.map(|b| b.0)
+    };
+    for i in 0..n {
+        if paired[i] || !out[i].alone { continue; }
+        let Some(j) = nearest(out, &paired, i) else { continue };
+        if nearest(out, &paired, j) != Some(i) { continue; }
+        let (xy, road, pole) = (out[i].xy, out[i].road, out[i].pole);
+        out[j].xy = xy;
+        out[j].road = road;
+        out[j].pole = pole;
+        out[j].slot = 0;
+        paired[i] = true;
+        paired[j] = true;
     }
 }
 
@@ -800,10 +807,10 @@ pub fn plan(a: &Input) -> Vec<Sign> {
             if l > 1.0 { dir = [dx / l, dy / l]; }
         }
         out.push(Sign { xy: q, dir, rule: c.rule, size, road: road_xy, urban: rd.urban, pole: 0, slot: 0, plaque: false,
-                        alone: c.alone });
+                        alone: c.alone, travel: t });
         if let Some(r) = c.plaque {
             out.push(Sign { xy: q, dir: t, rule: r, size, road: road_xy, urban: rd.urban, pole: 0, slot: 0, plaque: true,
-                            alone: false });
+                            alone: false, travel: t });
         }
     }
     let out = poles(out, &a.pole);
@@ -921,9 +928,11 @@ fn mesh(signs: ArrayView2<f64>, cols: i64, rows: i64, origin: [f64; 3]) -> Mesh 
     let mut m = Mesh { p: Vec::new(), t: Vec::new(), uv: Vec::new(), mi: Vec::new(), centre: [0.0; 3], face: [0.0; 2],
                        right: [0.0; 2] };
     let mut shapes: HashMap<i64, Vec<[f64; 2]>> = HashMap::new();
-    // a sign at another's very spot facing the other way (poles' back_to_back): the two panels either side of one post
+    // a sign at another's very spot facing another way (poles' back_to_back; on a sharp curve the two faces, each to its own
+    // traffic, can be well under 90 degrees apart, where the signs of one pole's stack face the one way exactly): the two
+    // panels either side of one post
     let paired = |k: usize| (0..signs.nrows()).find(|&j| j != k && (signs[[j, 0]] - signs[[k, 0]]).abs() < 1e-6
-        && (signs[[j, 1]] - signs[[k, 1]]).abs() < 1e-6 && signs[[j, 4]] * signs[[k, 4]] + signs[[j, 5]] * signs[[k, 5]] < 0.0);
+        && (signs[[j, 1]] - signs[[k, 1]]).abs() < 1e-6 && signs[[j, 4]] * signs[[k, 4]] + signs[[j, 5]] * signs[[k, 5]] < 0.999);
     for k in 0..signs.nrows() {
         let r = signs.row(k);
         let (x, y, zg, zr, tx, ty) = (r[0], r[1], r[2], r[3], r[4], r[5]);
@@ -1647,7 +1656,43 @@ mod tests {
         let panel: Vec<&[f64; 3]> = m.p.iter().filter(|x| (x[0] - c.xy[0]).sq() + (x[1] - c.xy[1]).sq() < 1.0 && x[2] > 1.0
                                                    && (along(x, c.dir).abs() > 0.035)).collect();
         assert!(panel.iter().all(|x| far(x) > post - 0.1), "every panel point as far from the bend's centre as the post: {panel:?}");
-        assert!(panel.iter().any(|x| far(x) > post + 0.5), "{panel:?}");
+        assert!(panel.iter().any(|x| far(x) > post + 0.4), "{panel:?}");     // (a 0.62 m board, its lateral not quite radial)
+    }
+
+    #[test]
+    fn the_two_directions_chevrons_meet_whatever_the_curve() {
+        // the curves are read once per piece (along its forward edge) and mirrored: the two directions' sets are never offset
+        // by half a gap, as two readings of a chord drawing could leave them, and every board has its twin at the one spot
+        for r in [20.0, 30.0, 45.0, 60.0, 80.0] {
+            for turn in [60.0, 90.0, 135.0] {
+                let mut line: Vec<[f64; 2]> = vec![[-300.0, 0.0]];
+                line.extend(arc(-r, r, r, -90.0, -90.0 + turn));
+                let end = line[line.len() - 1];
+                let t = (turn as f64).to_radians();     // (the arc leaves heading `turn` left of east)
+                line.push([end[0] + 300.0 * t.dcos(), end[1] + 300.0 * t.dsin()]);
+                let s = us(&with_limit(country(&line, 0.0, 4.0), 55.0 * MPH));
+                let (cl, cr) = (of(&s, CHEVRON_LEFT), of(&s, CHEVRON_RIGHT));
+                assert!(cl.len() >= 3, "r {r} turn {turn}: {s:?}");
+                assert_eq!(cl.len(), cr.len(), "r {r} turn {turn}: {s:?}");
+                for c in &cl {
+                    let twins = cr.iter().filter(|o| (o.xy[0] - c.xy[0]).abs() < 1e-9 && (o.xy[1] - c.xy[1]).abs() < 1e-9 && o.pole == c.pole).count();
+                    assert_eq!(twins, 1, "r {r} turn {turn}: {c:?} {cr:?}");
+                }
+                // and in the mesh every pair is one post with both panels running away from the road, however sharp the V
+                let rows: Vec<[f64; 10]> = s.iter().filter(|x| x.rule == CHEVRON_LEFT || x.rule == CHEVRON_RIGHT)
+                    .map(|x| [x.xy[0], x.xy[1], 0.0, 0.0, x.dir[0], x.dir[1], 68.0, 7.0, 0.62, 1.52]).collect();
+                let a = Array2::from_shape_vec((rows.len(), 10), rows.concat()).unwrap();
+                let m = mesh(a.view(), 8, 16, [0.0, 0.0, 0.0]);
+                let metal = m.mi.iter().filter(|&&v| v == M_METAL).count();
+                assert_eq!(metal, rows.len() / 2 * 16 + rows.len() * (outline(7).len() - 2), "r {r} turn {turn}");
+                let far = |x: &[f64; 3]| ((x[0] + r).sq() + (x[1] - r).sq()).sqrt();
+                for c in &cl {
+                    let post = far(&[c.xy[0], c.xy[1], 0.0]);
+                    let panel: Vec<&[f64; 3]> = m.p.iter().filter(|x| (x[0] - c.xy[0]).sq() + (x[1] - c.xy[1]).sq() < 1.0 && x[2] > 1.0).collect();
+                    assert!(panel.iter().all(|x| far(x) > post - 0.1), "r {r} turn {turn}: a panel point nearer the road than the post: {c:?} {panel:?}");
+                }
+            }
+        }
     }
 
     #[test]

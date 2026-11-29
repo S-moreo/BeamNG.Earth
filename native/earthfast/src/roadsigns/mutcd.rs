@@ -4,12 +4,14 @@
 //! the ball-bank criterion, its need of signs from the drop from the road's posted limit (meta column 6) to it; a road whose
 //! limit is not known gets none (doubt: no sign).
 //!
-//! Per edge (a piece between junctions, one way of travel): the curves (maximal runs of WINDOW_M windows turning IN_CURVE_DEG
-//! or more the same way, MIN_TURN_DEG in all); curves less than p[14] m of tangent apart are one sequence. A sequence with a
-//! curve p[12] km/h or more under the limit gets one warning by its count and least advisory speed A (one curve, or two the
-//! same way: Turn if A <= TURN_MAX_MPH, else Curve; two opposite: Reverse turn / Reverse curve; three or more: Winding road),
-//! turning the way its first curve turns, Table 2C-4's Condition B distance before that curve, the plaque of A under it.
-//! Each curve of it p[13] km/h or more under the limit gets chevrons.
+//! Per piece (between junctions): the curves (maximal runs of WINDOW_M windows turning IN_CURVE_DEG or more the same way,
+//! MIN_TURN_DEG in all), read once along the piece's forward edge and mirrored for the other way of travel, so that the two
+//! directions see the same curves and stand their chevrons at the same spots (back_to_back puts each pair on one post).
+//! Per edge (one way of travel): curves less than p[14] m of tangent apart are one sequence. A sequence with a curve p[12]
+//! km/h or more under the limit gets one warning by its count and least advisory speed A (one curve, or two the same way:
+//! Turn if A <= TURN_MAX_MPH, else Curve; two opposite: Reverse turn / Reverse curve; three or more: Winding road), turning
+//! the way its first curve turns, Table 2C-4's Condition B distance before that curve, the plaque of A under it. Each curve
+//! of it p[13] km/h or more under the limit gets chevrons.
 use super::*;
 
 const WINDOW_M: f64 = 30.0;             // a curve's radius read from the turn over this much road
@@ -33,9 +35,10 @@ const LEGIBILITY_FT: f64 = 250.0;       // the sign's legibility distance, taken
 const MIN_ADVANCE_FT: f64 = 100.0;      // the table's least distance
 const STRAIGHT_ON_COS: f64 = 0.9;       // a piece arriving this straight at the junction before a curve carries its warning
 
+#[derive(Clone, Copy)]
 struct Curve {
     a: f64,             // u of the curve proper (the windows turning at least half the sharpest one's): first window's centre
-    b: f64,             // and last
+    b: f64,             // and last (u: m from the edge's start in its direction of travel)
     left: bool,
     advisory: f64,      // mph
 }
@@ -102,6 +105,11 @@ fn curves_of(net: &Net, e: usize) -> Vec<Curve> {
     out
 }
 
+/// The curves of a piece of length len as the other way of travel meets them.
+fn mirrored(list: &[Curve], len: f64) -> Vec<Curve> {
+    list.iter().rev().map(|c| Curve { a: len - c.b, b: len - c.a, left: !c.left, advisory: c.advisory }).collect()
+}
+
 /// The one piece leading straight on into edge e at its start (the traffic that meets e's curve after the junction), or
 /// None: none, or more than one (doubt).
 fn straight_before(net: &Net, e: usize, incoming: &HashMap<i64, Vec<usize>>) -> Option<usize> {
@@ -123,6 +131,7 @@ pub(super) fn curves(net: &Net, p: &[f64; N_PARAMS], out: &mut Vec<Cand>) {
     let (warn, chevron) = (p[12] / MPH_KMH - 1e-6, p[13] / MPH_KMH - 1e-6);
     let mut incoming: HashMap<i64, Vec<usize>> = HashMap::new();
     for (i, ed) in net.edges.iter().enumerate() { incoming.entry(ed.to).or_default().push(i); }
+    let mut read: Option<(usize, Vec<Curve>)> = None;      // the last piece's curves, along its forward edge
     for e in 0..net.edges.len() {
         let ed = &net.edges[e];
         let rd = &net.roads[ed.road];
@@ -131,7 +140,15 @@ pub(super) fn curves(net: &Net, p: &[f64; N_PARAMS], out: &mut Vec<Cand>) {
         let len = net.len(e);
         if len < MIN_PIECE_M { continue; }
         let limit = rd.limit / MPH_KMH;
-        let list = curves_of(net, e);
+        // plan() pushes a piece's forward edge right before its backward one
+        let forward = if ed.fwd { e } else {
+            match e.checked_sub(1).map(|o| &net.edges[o]) {
+                Some(o) if (o.road, o.piece) == (ed.road, ed.piece) && o.fwd => e - 1,
+                _ => e,
+            }
+        };
+        if read.as_ref().is_none_or(|r| r.0 != forward) { read = Some((forward, curves_of(net, forward))); }
+        let list = if forward == e { read.as_ref().unwrap().1.clone() } else { mirrored(&read.as_ref().unwrap().1, len) };
         let mut k = 0;
         while k < list.len() {
             let mut n = k + 1;
@@ -178,7 +195,9 @@ pub(super) fn curves(net: &Net, p: &[f64; N_PARAMS], out: &mut Vec<Cand>) {
                 if at.len() < MIN_LEFT { continue; }
                 let (rule, outer) = if cv.left { (CHEVRON_LEFT, 1.0) } else { (CHEVRON_RIGHT, -1.0) };
                 for u in at {
-                    let mut c = cand(net, rule, ed.road, arc_at(net, e, u), ed.fwd, false);
+                    // back = !fwd: a blocked spot moves up the road's arc whichever way the traffic goes, so that the two
+                    // directions' boards move together and still meet on one post
+                    let mut c = cand(net, rule, ed.road, arc_at(net, e, u), ed.fwd, !ed.fwd);
                     c.side = Some(outer);      // (+1 the right of the travel: the outside of a turn to the left)
                     c.alone = true;
                     c.aim = (cv.advisory * MPH_KMH / 3.6 * AIM_S).clamp(AIM_MIN_M, AIM_MAX_M);
