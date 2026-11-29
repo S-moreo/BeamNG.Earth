@@ -117,6 +117,21 @@ class RespawnTest(unittest.TestCase):
         finally:
             p.shutdown()
 
+    def test_low_slots_run_more_low_jobs_beside_the_rest(self):
+        """low_slots (Faster tree loading, Server.set_tree_priority): that many low jobs beside the other jobs, not one."""
+        import time
+        p = pools.RespawningPool("test", 2, mp_context=SPAWN)
+        try:
+            p.low_slots = 2
+            busy = [p.submit(time.sleep, 1.0) for _ in range(4)]
+            low = [p.submit_low(abs, -i) for i in range(1, 5)]
+            time.sleep(0.3)
+            self.assertEqual(sum(f.running() or f.done() for f in low), 2)     # (two beside them)
+            self.assertEqual([f.result(timeout=30) for f in low], [1, 2, 3, 4])
+            self.assertTrue(all(f.result(timeout=30) is None for f in busy))
+        finally:
+            p.shutdown()
+
     def test_lazy_low_jobs_take_their_arguments_at_handover(self):
         """submit_low_lazy: the arguments are made when the job goes to the processes, so what was added while it
         waited goes with it (the trees geotiles that join one job, Server._veg_geo_job)."""

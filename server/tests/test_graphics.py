@@ -84,6 +84,24 @@ class GraphicsMessageTest(unittest.TestCase):
         c = self.conn([{"type": "graphics", "lodScale": 99, "treeScale": 0.01}])
         self.assertEqual((c.lod_scale, c.tree_scale), (earthd.GRAPHICS_SCALE[1], earthd.GRAPHICS_SCALE[0]), "clamped")
 
+    def test_tree_priority_gives_the_trees_more_road_processes(self):
+        """treePriority (the settings page's Faster tree loading): the trees geotiles' low jobs on half the road
+        processes (2 at least), one again when off; no road pool (threads): nothing to set."""
+        class Pool:
+            workers, low_slots = 6, 1
+        self.s.road_pool = Pool()
+        self.conn([{"type": "graphics", "treePriority": True}])
+        self.assertEqual(self.s.road_pool.low_slots, 3)
+        self.conn([{"type": "graphics", "treePriority": "yes"}])
+        self.assertEqual(self.s.road_pool.low_slots, 3, "not a bool: unchanged")
+        self.conn([{"type": "graphics", "treePriority": False}])
+        self.assertEqual(self.s.road_pool.low_slots, 1)
+        Pool.workers = 2
+        self.s.set_tree_priority(True)
+        self.assertEqual(self.s.road_pool.low_slots, 2, "two at least")
+        self.s.road_pool = None
+        self.s.set_tree_priority(True)          # (no road processes: nothing)
+
     def test_fixed_view_distance_caps_the_far_field(self):
         c = self.conn([{"type": "graphics", "viewM": 40000}])
         self.assertEqual(c.view_cap, 40000.0)

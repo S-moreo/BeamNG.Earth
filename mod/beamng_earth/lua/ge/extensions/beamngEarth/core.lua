@@ -3362,7 +3362,10 @@ local function onUpdate(dtReal, dtSim)
       if cover then treeMs = trees.LOADING_FRAME_MS
       elseif gov.loading and not (gov.w1 and gov.w1 > trees.STOP_SLOW_FRAME_MS) then treeMs = trees.STOP_FRAME_MS end
       if gov.blocked or gov:isHeavyFrame() then treeMs = 0 end
-      if treeMs > 0 and M._cover.GOV then treeMs = math.min(treeMs, math.max(M._cover.TREES_MIN_MS, gov:roomLeft())) end
+      if treeMs > 0 and M._cover.GOV then
+        local minMs = trees.priority and trees.PRIORITY_MIN_MS or M._cover.TREES_MIN_MS     -- (Faster tree loading)
+        treeMs = math.min(treeMs, math.max(minMs, gov:roomLeft()))
+      end
       local tt0 = hitchClock()
       trees.update(st.anchorId, st.player, M.viewAway(), treeMs, cover or (not gov.farCap and gov.loading), cover)
       gov:noteOther(hitchClock() - tt0)
@@ -4341,11 +4344,11 @@ function M.sendGraphics()
   local settings = rawget(_G, 'beamngEarth_settings')
   local g = settings and settings.serverGraphics and settings.serverGraphics()
   if type(g) ~= 'table' or not net.isConnected() or not st.sessionId then return false end
-  local sig = string.format('%s/%s/%s/%s/%s/%s', tostring(g.lodScale), tostring(g.treeScale), tostring(g.buildingScale),
-    tostring(g.photoPx), tostring(g.viewM), tostring(g.lodPx))
+  local sig = string.format('%s/%s/%s/%s/%s/%s/%s', tostring(g.lodScale), tostring(g.treeScale), tostring(g.buildingScale),
+    tostring(g.photoPx), tostring(g.viewM), tostring(g.lodPx), tostring(g.treePriority))
   if sig == M.graphicsSent then return false end
   net.send({ type = 'graphics', lodScale = g.lodScale, treeScale = g.treeScale, buildingScale = g.buildingScale,
-    photoPx = g.photoPx, viewM = g.viewM, lodPx = g.lodPx })
+    photoPx = g.photoPx, viewM = g.viewM, lodPx = g.lodPx, treePriority = g.treePriority })
   M.graphicsSent = sig
   return true
 end

@@ -336,6 +336,9 @@ class RespawningPool:
         # them is (one at a time beside the rest); a thread of its own hands them over (the done callbacks may run
         # under self._lock: _renew)
         self._low, self._low_active = collections.deque(), 0
+        # low_slots: that many low jobs may run beside the rest, not one (the settings page's Faster tree loading:
+        # Server.set_tree_priority; 1 by default, as before)
+        self.low_slots = 1
         self._low_cv = threading.Condition()
         self._low_thread = None
         # tasks_per_child (tasks_per_child_kw; 0: off): the pool's own queue (_gen_loop). A "generation" is one
@@ -513,7 +516,7 @@ class RespawningPool:
     def _low_loop(self):
         while True:
             with self._low_cv:
-                while not (self._low and (self.inflight < self.workers or self._low_active == 0)):
+                while not (self._low and (self.inflight < self.workers or self._low_active < self.low_slots)):
                     self._low_cv.wait(timeout=1.0)
                 outer, fn, args, kwargs, make_args = self._low.popleft()
                 if not outer.set_running_or_notify_cancel():

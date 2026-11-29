@@ -842,6 +842,27 @@ function M.setDistance(level)
   return true
 end
 
+-- Faster tree loading (the settings page's treePriority, off by default; the user, 2026-11-29: "increase tree load
+-- priority"): the tree passes run every PRIORITY.EVERY_N-th frame with these budgets instead (and core gives them
+-- PRIORITY_MIN_MS of the governor's frame cap at least, not its TREES_MIN_MS; the server hands the tree geotiles to
+-- more road processes at once: core.sendGraphics treePriority). The price: up to ~2x the trees' Lua time in a frame
+-- that changes trees (and the engine's tick for the items made), so steadier frames are traded for trees sooner.
+M.PRIORITY = { FRAME_MS = 6.0, STOP_FRAME_MS = 10.0, PER_FRAME = 400, EVERY_N = 2, POOL_SPARE_DRIVE = 4 }
+M.PRIORITY_MIN_MS = 4.0
+M.priority = false
+local basePriority = nil      -- the defaults PRIORITY replaces (taken at the first switch)
+function M.setPriority(on)
+  on = on == true
+  if on == M.priority then return false end
+  if not basePriority then
+    basePriority = {}
+    for k in pairs(M.PRIORITY) do basePriority[k] = M[k] end
+  end
+  for k, v in pairs(on and M.PRIORITY or basePriority) do M[k] = v end
+  M.priority = on
+  return true
+end
+
 function M.setGroupEnabled(groups, on)
   local changed = false
   for _, g in ipairs(groups) do

@@ -147,6 +147,45 @@ T.check(groundcover.setDistance('near') and groundcover.distance == 0.7 and not 
   'grass distance levels')
 groundcover.setDistance('normal')
 
+-- Far grass (farGrass): the far definitions after the near ones, their own reach (not grassDistance's), off again
+T.check(#groundcover.activeDefs() == #groundcover.DEFS and not groundcover.far, 'far grass: off by default')
+T.check(groundcover.setFar(true) and groundcover.far, 'far grass on')
+local active = groundcover.activeDefs()
+T.check(#active == #groundcover.DEFS + #groundcover.FAR_DEFS and active[#active] == groundcover.FAR_DEFS[#groundcover.FAR_DEFS],
+  'far grass: the far definitions follow the near ones')
+local names = {}
+for _, d in ipairs(active) do
+  local n = d.name or d.src
+  T.check(not names[n], 'far grass: object names unique (' .. n .. ')')
+  names[n] = true
+end
+for _, d in ipairs(groundcover.FAR_DEFS) do
+  T.check(d.fixed and d.fields.radius == groundcover.FAR_RADIUS and d.fields.dissolveRadius < d.fields.radius,
+    'far grass: ' .. d.name .. ' to FAR_RADIUS, fading in before it')
+end
+T.check(groundcover.status().far == true, 'far grass: in the status')
+groundcover.setFar(false)
+T.check(#groundcover.activeDefs() == #groundcover.DEFS, 'far grass off again')
+T.check(settings.SCHEMA.farGrass.default == false and settings.SCHEMA.treePriority.default == false,
+  'far grass and faster tree loading: off by default')
+
+------------------------------------------------------------------------------------------
+-- Faster tree loading (treePriority): trees.lua's budgets swapped for PRIORITY and back; the server told
+
+local before = { FRAME_MS = trees.FRAME_MS, STOP_FRAME_MS = trees.STOP_FRAME_MS, PER_FRAME = trees.PER_FRAME,
+  EVERY_N = trees.EVERY_N, POOL_SPARE_DRIVE = trees.POOL_SPARE_DRIVE }
+T.check(trees.priority == false and settings.serverGraphics().treePriority == false, 'tree priority: off by default')
+settings.set('treePriority', true)
+T.check(trees.priority and trees.FRAME_MS == trees.PRIORITY.FRAME_MS and trees.EVERY_N == trees.PRIORITY.EVERY_N
+  and trees.PER_FRAME == trees.PRIORITY.PER_FRAME, 'tree priority on: the bigger budgets')
+T.check(trees.FRAME_MS > before.FRAME_MS and trees.STOP_FRAME_MS > before.STOP_FRAME_MS and trees.EVERY_N < before.EVERY_N,
+  'tree priority: more time, more often')
+T.check(sent[#sent].treePriority == true, 'tree priority: the server told')
+T.check(not trees.setPriority(true), 'tree priority: on again changes nothing')
+settings.set('treePriority', false)
+for k, v in pairs(before) do T.check(trees[k] == v, 'tree priority off: ' .. k .. ' back to ' .. tostring(v)) end
+T.check(sent[#sent].treePriority == false, 'tree priority off: the server told')
+
 ------------------------------------------------------------------------------------------
 -- enginepref.lua: ours in our level only, the player's value back; theirs taken when they change it meanwhile
 

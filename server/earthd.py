@@ -4003,6 +4003,18 @@ class Server:
             "plans": f"w{int(self.road_widths is not None)}s{int(self.sea is not None)}",
         }
 
+    def set_tree_priority(self, on):
+        """The settings page's Faster tree loading (the 'graphics' message's treePriority): the trees geotiles' jobs
+        (_veg_geo_job, the road processes' low queue) run on half the road processes at once (2 at least) beside the
+        road tiles, not one at a time behind them; off: one, as before. The road tiles keep the rest."""
+        pool = self.road_pool
+        if pool is None or not hasattr(pool, "low_slots"):
+            return
+        slots = max(2, pool.workers // 2) if on else 1
+        if slots != pool.low_slots:
+            pool.low_slots = slots
+            log.info("trees geotiles: %d road process%s at once", slots, "" if slots == 1 else "es")
+
     def set_base_px(self, px):
         """The ground photo's size (px) the mod's terrain texture set has (its graphics setting groundPhoto, applied at
         a level's start: the 'graphics' message's photoPx); one of BASE_SIZES, else nothing changes. The blocks built
@@ -10298,6 +10310,8 @@ class Connection:
                  "pixel error %s", self.lod_scale, self.veg.send_m, self.bldfar.send_m, self.s.base_px,
                  "to the horizon" if self.view_cap is None else f"{self.view_cap / 1000:.0f} km",
                  f"{self.lod_px_now():g} px" if self.lod_px_now() > 0 else "off")
+        if isinstance(msg.get("treePriority"), bool):
+            self.s.set_tree_priority(msg["treePriority"])
         if far and self.active is not None:
             self.update_far()
 

@@ -71,6 +71,25 @@ M.DEFS = {
   { source = 'wcusa', src = 'grass_dry_1', name = 'grass_dry_1_dry', layer = 'bngEarthGroundDryGrass', share = 0.2 },
   { source = 'hirochi', src = 'small_grass_close', name = 'small_grass_close_dry', layer = 'bngEarthGroundDryGrass', share = 0.06 },
 }
+-- Far grass (the settings page's farGrass, off by default; the user, 2026-11-29: "optin to greatly increase grass
+-- distance"): sparse tall plants out to FAR_RADIUS, each its own object beside the near ones above (a GroundCover
+-- spreads its elements evenly over one disc, so the near grass keeps its density and the far ring adds a thin layer
+-- over the whole disc: beyond ~70 m a 0.5 m blade is a few pixels, so the thin layer reads as the field's fuzz). Only
+-- billboards (no shapes), the stock definitions' tall plants: long grass on grassland, dry grass on arid grassland,
+-- shrubs on shrubland; lawns and forest floor get none. Not scaled by grassDistance (`fixed`): it is its own reach.
+-- Shares give about 1.0 / 0.8 / 0.3 elements a m² (the near long grass: ~2.1); with the near ones ~1.9x the
+-- elements of Normal (Far distance: 2.25x), so the block-move rebuild frame (no tools/gcpatch) grows about as much.
+M.FAR_RADIUS = 200
+local FAR = { radius = M.FAR_RADIUS, dissolveRadius = 140, gridSize = 14 }   -- (cells ~29 m, as the stock 120 m / 8)
+M.FAR_DEFS = {
+  { source = 'hirochi', src = 'long_grass_distant', name = 'long_grass_far', layer = 'bngEarthGroundGrass', share = 0.65,
+    fields = FAR, fixed = true },
+  { source = 'wcusa', src = 'grass_dry_1', name = 'grass_dry_1_far', layer = 'bngEarthGroundDryGrass', share = 0.39,
+    fields = FAR, fixed = true },
+  { source = 'wcusa', src = 'shrubs_near', name = 'shrubs_far', layer = 'bngEarthGroundDusty', share = 0.24,
+    fields = FAR, fixed = true },
+}
+M.far = false
 M.PREFIX = 'bngEarthGC_'
 -- set on every object after the stock fields (see the header)
 M.PLACEMENT = { { 'useNewPlacement', '1' }, { 'useNewPlacementGpu', '0' } }
@@ -113,7 +132,9 @@ local function readDefs(source)
   local text = readFile and readFile(file)
   if type(text) ~= 'string' then return nil, 'cannot read ' .. file end
   local want = {}
-  for _, d in ipairs(M.DEFS) do if d.source == source then want[d.src] = true end end
+  for _, list in ipairs({ M.DEFS, M.FAR_DEFS }) do
+    for _, d in ipairs(list) do if d.source == source then want[d.src] = true end end
+  end
   local out = {}
   for line in text:gmatch('[^\r\n]+') do
     if line:find('"GroundCover"', 1, true) then
@@ -158,6 +179,15 @@ local function removeAll()
   created = {}
 end
 
+-- The definitions made: M.DEFS, and M.FAR_DEFS after them while far grass is on.
+function M.activeDefs()
+  if not M.far then return M.DEFS end
+  local out = {}
+  for _, d in ipairs(M.DEFS) do out[#out + 1] = d end
+  for _, d in ipairs(M.FAR_DEFS) do out[#out + 1] = d end
+  return out
+end
+
 -- Create the GroundCovers (once per level; the surface layers exist). Returns true if made.
 function M.ensure()
   layered = true
@@ -165,7 +195,7 @@ function M.ensure()
   if not scenetree.MissionGroup then return false end
   local ok, err = pcall(function()
     local defs = defsCache
-    for _, d in ipairs(M.DEFS) do
+    for _, d in ipairs(M.activeDefs()) do
       if not defs[d.source] then
         if not loadedMaterials[d.source] then
           loadJsonMaterialsFile(M.SOURCES[d.source].materials)
@@ -184,7 +214,7 @@ function M.ensure()
         if old then old:delete() end
         do
           local gc = createObject('GroundCover')
-          local dist = M.distance
+          local dist = d.fixed and 1 or M.distance
           for _, c in ipairs(M.fieldsFor(def, d.layer, d.share * M.density * M.snow * dist * dist, dist)) do
             gc:setField(c[1], c[2], c[3])
           end
@@ -252,6 +282,15 @@ function M.setDistance(v)
   return true
 end
 
+-- Far grass on / off (the settings page's farGrass): existing objects are made again with or without the far ones.
+function M.setFar(on)
+  on = on == true
+  if on == M.far then return true end
+  M.far = on
+  if #created > 0 then M.rebuild() end
+  return true
+end
+
 -- Under snow (winterlook.lua): the element counts times f (0..1; 1 = none); existing objects are made again with it.
 function M.setSnow(f)
   f = tonumber(f)
@@ -282,7 +321,7 @@ function M.rebuild()
 end
 
 function M.status()
-  return { enabled = M.enabled, density = M.density, distance = M.distance, snow = M.snow, objects = #created, materialsLoaded = next(loadedMaterials) ~= nil, error = lastError }
+  return { enabled = M.enabled, density = M.density, distance = M.distance, far = M.far, snow = M.snow, objects = #created, materialsLoaded = next(loadedMaterials) ~= nil, error = lastError }
 end
 
 return M
