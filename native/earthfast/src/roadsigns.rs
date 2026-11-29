@@ -119,6 +119,7 @@ const LIVING_IN_M: f64 = 6.0;
 const ONEWAY_IN_M: f64 = 8.0;
 const AVOID_M: f64 = 7.0;               // a spot this near a speed-limit sign facing the same way is dropped
 const PANEL_GAP_M: f64 = 5.0;            // no two signs facing the same way closer than this, whatever their rules
+const BACK_TO_BACK_M: f64 = 6.0;         // two `alone` boards facing opposite ways this near share one post, back to back
 
 const NO_ENTRY_IN_M: f64 = 6.0;         // m inside the road's end
 const DEAD_END_IN_M: f64 = 10.0;        // m past the junction
@@ -627,7 +628,34 @@ fn poles(signs: Vec<Sign>, pole: &[f64; N_POLE]) -> Vec<Sign> {
         (s.pole, s.slot) = match out.last() { Some(o) if s.plaque => (o.pole, o.slot + 1), _ => (out.len(), 0) };
         out.push(s);
     }
+    back_to_back(&mut out);
     out
+}
+
+/// Two `alone` boards of one rule family facing opposite ways within BACK_TO_BACK_M (the MUTCD chevrons: each direction's
+/// on the outside of the curve, so the other direction's stood beside it showing its back, 2026-11-29) go on one post, the
+/// second at the first's spot: road_sign_mesh draws the pair back to back on the one pole.
+fn back_to_back(out: &mut [Sign]) {
+    let n = out.len();
+    let mut paired = vec![false; n];
+    for i in 0..n {
+        if paired[i] || !out[i].alone { continue; }
+        let mut best: Option<(usize, f64)> = None;
+        for j in i + 1..n {
+            if paired[j] || !out[j].alone || out[j].size != out[i].size || dot(out[j].dir, out[i].dir) > -0.9 { continue; }
+            let d2 = (out[j].xy[0] - out[i].xy[0]).sq() + (out[j].xy[1] - out[i].xy[1]).sq();
+            if d2 <= BACK_TO_BACK_M * BACK_TO_BACK_M && best.map_or(true, |b| d2 < b.1) { best = Some((j, d2)); }
+        }
+        if let Some((j, _)) = best {
+            let (xy, road, pole) = (out[i].xy, out[i].road, out[i].pole);
+            out[j].xy = xy;
+            out[j].road = road;
+            out[j].pole = pole;
+            out[j].slot = 0;
+            paired[i] = true;
+            paired[j] = true;
+        }
+    }
 }
 
 /// The signs of a box. Arrays as speed_sign_place's; see Input.
@@ -811,6 +839,7 @@ const TRI_TOP: f64 = 0.90;      // tools/build_sign_atlas.py
 const TRI_BOTTOM: f64 = -0.83;
 const CORNER: f64 = 0.12;
 const BACK_M: f64 = 0.004;
+const PAIR_FRONT_M: f64 = 0.045;    // a back-to-back pair's panels this far from the post's axis (its radius 0.03 and the backs)
 
 /// A convex outline's corners rounded by r (tools/build_sign_atlas.py rounded()).
 fn round_poly(verts: &[[f64; 2]], r: f64) -> Vec<[f64; 2]> {
@@ -869,10 +898,22 @@ pub fn outline(shape: i64) -> Vec<[f64; 2]> {
 pub fn road_sign_mesh<'py>(py: Python<'py>, signs: PyReadonlyArray2<'py, f64>, cols: i64, rows: i64, origin: [f64; 3])
                            -> (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray2<f64>>,
                                Bound<'py, PyArray1<i64>>) {
-    let signs = signs.as_array();
+    let m = mesh(signs.as_array(), cols, rows, origin);
+    let (n, t) = (m.p.len(), m.t.len());
+    let p = numpy::ndarray::Array2::from_shape_vec((n, 3), m.p.into_iter().flatten().collect()).unwrap();
+    let tri = numpy::ndarray::Array2::from_shape_vec((t, 3), m.t.into_iter().flatten().collect()).unwrap();
+    let uv = numpy::ndarray::Array2::from_shape_vec((n, 2), m.uv.into_iter().flatten().collect()).unwrap();
+    (p.into_pyarray(py), tri.into_pyarray(py), uv.into_pyarray(py), m.mi.into_pyarray(py))
+}
+
+/// road_sign_mesh's mesh.
+fn mesh(signs: ArrayView2<f64>, cols: i64, rows: i64, origin: [f64; 3]) -> Mesh {
     let mut m = Mesh { p: Vec::new(), t: Vec::new(), uv: Vec::new(), mi: Vec::new(), centre: [0.0; 3], face: [0.0; 2],
                        right: [0.0; 2] };
     let mut shapes: HashMap<i64, Vec<[f64; 2]>> = HashMap::new();
+    // a sign at another's very spot facing the other way (poles' back_to_back): the two panels either side of one post
+    let paired = |k: usize| (0..signs.nrows()).find(|&j| j != k && (signs[[j, 0]] - signs[[k, 0]]).abs() < 1e-6
+        && (signs[[j, 1]] - signs[[k, 1]]).abs() < 1e-6 && signs[[j, 4]] * signs[[k, 4]] + signs[[j, 5]] * signs[[k, 5]] < 0.0);
     for k in 0..signs.nrows() {
         let r = signs.row(k);
         let (x, y, zg, zr, tx, ty) = (r[0], r[1], r[2], r[3], r[4], r[5]);
@@ -887,17 +928,21 @@ pub fn road_sign_mesh<'py>(py: Python<'py>, signs: PyReadonlyArray2<'py, f64>, c
         let half = w / 2.0;
         let high = out.iter().fold(0.0f64, |a, q| a.max(q[1].abs()));     // (a wide board is lower than it is wide)
         let zc = bottom + high * half;
-        m.pole(-0.05, 0.03, -0.3, zc + 0.3 * half * high, M_METAL);
+        let pair = paired(k);
+        let front = if pair.is_some() { PAIR_FRONT_M } else { 0.0 };     // (the pair's panels clear of the shared post)
+        if pair.map_or(true, |j| j > k) {
+            m.pole(if pair.is_some() { 0.0 } else { -0.05 }, 0.03, -0.3, zc + 0.3 * half * high, M_METAL);
+        }
         let (cu, cv) = ((cell % cols) as f64, (cell / cols) as f64);
         let n = out.len();
         let i = m.p.len() as i64;
         for q in out.iter() {
-            let w3 = m.world([0.0, q[0] * half, zc + q[1] * half]);
+            let w3 = m.world([front, q[0] * half, zc + q[1] * half]);
             m.p.push(w3);
             m.uv.push([(cu + (1.0 + q[0]) / 2.0) / cols as f64, 1.0 - (cv + (1.0 - q[1]) / 2.0) / rows as f64]);
         }
         for q in out.iter() {
-            let w3 = m.world([-BACK_M, q[0] * half, zc + q[1] * half]);
+            let w3 = m.world([front - BACK_M, q[0] * half, zc + q[1] * half]);
             m.p.push(w3);
             m.uv.push([0.0, 0.0]);
         }
@@ -909,11 +954,7 @@ pub fn road_sign_mesh<'py>(py: Python<'py>, signs: PyReadonlyArray2<'py, f64>, c
             m.mi.push(M_METAL);
         }
     }
-    let (n, t) = (m.p.len(), m.t.len());
-    let p = numpy::ndarray::Array2::from_shape_vec((n, 3), m.p.into_iter().flatten().collect()).unwrap();
-    let tri = numpy::ndarray::Array2::from_shape_vec((t, 3), m.t.into_iter().flatten().collect()).unwrap();
-    let uv = numpy::ndarray::Array2::from_shape_vec((n, 2), m.uv.into_iter().flatten().collect()).unwrap();
-    (p.into_pyarray(py), tri.into_pyarray(py), uv.into_pyarray(py), m.mi.into_pyarray(py))
+    m
 }
 
 #[cfg(test)]
@@ -1543,12 +1584,45 @@ mod tests {
         }
         assert!(s.iter().all(|x| [TURN_LEFT, TURN_RIGHT, CHEVRON_LEFT, CHEVRON_RIGHT].contains(&x.rule) || x.rule >= ADVISORY_BASE),
                 "{s:?}");
-        // the chevrons each on a pole of their own, though the order would stack warnings
+        // the chevrons never under a warning, though the order would stack them: a post holds a warning with its plaque, or
+        // the two directions' chevrons back to back (slot 0 both)
         let s = us_poles(&with_limit(country(&bend(25.0), 0.0, 4.0), 55.0 * MPH), us_order());
+        let chevron = |r: u8| r == CHEVRON_LEFT || r == CHEVRON_RIGHT;
         for p in poles_of(&s) {
-            assert!(p.len() == 1 || (p.len() == 2 && p[1] >= ADVISORY_BASE && p[0] < ADVISORY_BASE), "{s:?}");
+            assert!(p.len() == 1 || (p.len() == 2 && p[1] >= ADVISORY_BASE && p[0] < ADVISORY_BASE)
+                    || (p.len() == 2 && chevron(p[0]) && chevron(p[1]) && p[0] != p[1]), "{s:?}");
         }
-        assert_eq!(poles_of(&s).iter().filter(|p| p.len() == 2).count(), 2, "{s:?}");
+        assert_eq!(poles_of(&s).iter().filter(|p| p.len() == 2 && p[1] >= ADVISORY_BASE).count(), 2, "{s:?}");
+    }
+
+    #[test]
+    fn the_two_directions_chevrons_share_a_post_back_to_back() {
+        let s = us(&with_limit(country(&bend(25.0), 0.0, 4.0), 55.0 * MPH));
+        let (cl, cr) = (of(&s, CHEVRON_LEFT), of(&s, CHEVRON_RIGHT));
+        assert!(cl.len() >= 3 && cl.len() == cr.len(), "{s:?}");
+        for c in &cl {
+            let twin = cr.iter().filter(|o| (o.xy[0] - c.xy[0]).abs() < 1e-9 && (o.xy[1] - c.xy[1]).abs() < 1e-9).collect::<Vec<_>>();
+            assert_eq!(twin.len(), 1, "one right chevron at the very spot of {c:?}: {cr:?}");
+            assert!(dot(twin[0].dir, c.dir) < -0.9 && twin[0].pole == c.pole && twin[0].slot == 0 && c.slot == 0, "{c:?} {:?}", twin[0]);
+        }
+        // the mesh: one post for the pair, the panels either side of it
+        let rows: Vec<[f64; 10]> = s.iter().filter(|x| x.rule == CHEVRON_LEFT || x.rule == CHEVRON_RIGHT)
+            .map(|x| [x.xy[0], x.xy[1], 0.0, 0.0, x.dir[0], x.dir[1], 68.0, 7.0, 0.62, 1.52]).collect();
+        let a = Array2::from_shape_vec((rows.len(), 10), rows.concat()).unwrap();
+        let m = mesh(a.view(), 8, 16, [0.0, 0.0, 0.0]);
+        let metal = m.mi.iter().filter(|&&v| v == M_METAL).count();
+        let n = rows.len();
+        // a post is 8 quads (16 triangles), a back as many triangles as the outline less 2: here one post per PAIR
+        let outline_tris = outline(7).len() - 2;
+        assert_eq!(metal, n / 2 * 16 + n * outline_tris, "{metal} metal triangles for {n} boards");
+        // the two panels of a pair stand PAIR_FRONT_M either side of the post, not in one plane
+        let (c, d) = (cl[0], cr.iter().find(|o| (o.xy[0] - cl[0].xy[0]).abs() < 1e-9).unwrap());
+        let along = |x: &[f64; 3], dir: [f64; 2]| (x[0] - c.xy[0]) * dir[0] + (x[1] - c.xy[1]) * dir[1];
+        let fronts: Vec<f64> = m.p.iter().filter(|x| (x[0] - c.xy[0]).sq() + (x[1] - c.xy[1]).sq() < 1.0 && x[2] > 1.0)
+            .map(|x| along(x, c.dir)).collect();
+        // (the twin's panel is PAIR_FRONT_M before ITS post axis, along its own, nearly opposite, direction)
+        assert!(fronts.iter().any(|&v| (v + PAIR_FRONT_M).abs() < 1e-6) && fronts.iter().any(|&v| v > 0.035 && v < 0.06),
+                "{fronts:?} {d:?}");
     }
 
     #[test]
