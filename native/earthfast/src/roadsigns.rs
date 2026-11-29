@@ -1552,6 +1552,23 @@ mod tests {
     }
 
     #[test]
+    fn a_bend_just_past_a_junction_is_warned_of_before_the_junction() {
+        // a road from the west meets a side road at (-50, 0); 25 m on, a tight left bend (radius 25 m) turns north
+        let mut b: Vec<[f64; 2]> = vec![[-50.0, 0.0]];
+        b.extend(arc(-25.0, 25.0, 25.0, -90.0, 0.0));
+        b.push([0.0, 300.0]);
+        let t = with_limit(roads_x(&[(&[[-500.0, 0.0], [-50.0, 0.0]], 0.0, 4.0, [1, 2], 0.0, 0, 0.0),
+                                     (&b, 0.0, 4.0, [2, 3], 0.0, 0, 0.0),
+                                     (&[[-50.0, 0.0], [-50.0, -300.0]], 0.0, 3.0, [2, 4], 0.0, 0, 0.0)]), 55.0 * MPH);
+        let s = us(&t);
+        let l = of(&s, TURN_LEFT);
+        assert_eq!(l.len(), 1, "{s:?}");
+        // 252.8 ft (77 m) before the curve's start, about 25 m past the junction: on the road before it
+        assert!(l[0].dir[0] > 0.99 && (l[0].xy[0] - (-25.0 - 77.0)).abs() < 10.0, "{:?}", l[0]);
+        assert_eq!(plaques(&s).iter().filter(|x| x.dir[0] > 0.99).count(), 1, "{s:?}");
+    }
+
+    #[test]
     fn the_plaque_stands_under_its_warning_on_one_pole_whatever_the_order() {
         let t = with_limit(country(&bend(25.0), 0.0, 4.0), 55.0 * MPH);
         let mut flipped = us_order();

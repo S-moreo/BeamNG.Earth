@@ -28,6 +28,7 @@ const PRT_S: f64 = 2.5;                 // Table 2C-4, Condition B: perception-r
 const DECEL_FTS2: f64 = 10.0;           // deceleration ft/s^2
 const LEGIBILITY_FT: f64 = 250.0;       // the sign's legibility distance, taken off
 const MIN_ADVANCE_FT: f64 = 100.0;      // the table's least distance
+const STRAIGHT_ON_COS: f64 = 0.9;       // a piece arriving this straight at the junction before a curve carries its warning
 
 struct Curve {
     a: f64,             // u of the curve proper (the windows turning at least half the sharpest one's): first window's centre
@@ -98,9 +99,27 @@ fn curves_of(net: &Net, e: usize) -> Vec<Curve> {
     out
 }
 
+/// The one piece leading straight on into edge e at its start (the traffic that meets e's curve after the junction), or
+/// None: none, or more than one (doubt).
+fn straight_before(net: &Net, e: usize, incoming: &HashMap<i64, Vec<usize>>) -> Option<usize> {
+    let d = net.start_dir(e);
+    let ed = &net.edges[e];
+    let mut found = None;
+    for &i in incoming.get(&ed.from).map_or(&[][..], |v| &v[..]) {
+        let o = &net.edges[i];
+        let rd = &net.roads[o.road];
+        if (o.road, o.piece) == (ed.road, ed.piece) || rd.link || rd.ring || dot(net.end_dir(i), d) < STRAIGHT_ON_COS { continue; }
+        if found.is_some() { return None; }
+        found = Some(i);
+    }
+    found
+}
+
 /// Every MUTCD curve sign of the box: see the module's head.
 pub(super) fn curves(net: &Net, p: &[f64; N_PARAMS], out: &mut Vec<Cand>) {
     let (warn, chevron) = (p[12] / MPH_KMH - 1e-6, p[13] / MPH_KMH - 1e-6);
+    let mut incoming: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (i, ed) in net.edges.iter().enumerate() { incoming.entry(ed.to).or_default().push(i); }
     for e in 0..net.edges.len() {
         let ed = &net.edges[e];
         let rd = &net.roads[ed.road];
@@ -127,13 +146,25 @@ pub(super) fn curves(net: &Net, p: &[f64; N_PARAMS], out: &mut Vec<Cand>) {
                 (2, true, false) => if first.left { DOUBLE_LEFT } else { DOUBLE_RIGHT },
                 _ => if first.left { WINDING_LEFT } else { WINDING_RIGHT },
             };
-            // the table's distance, or where the piece is too short for it, at least p[7] m (the table's own may be less)
+            // the table's distance; where the piece is too short for it, on the piece leading straight on into it (the curve
+            // just past a junction is warned of before the junction), else as far back as the piece allows, at least p[7] m
+            // (the table's own may be less)
             let d = advance_m(limit, least);
-            let u = (first.a - d).max(SIGN_AFTER_M);
-            if first.a - u >= d.min(p[7]) - 1e-6 {
-                let mut c = cand(net, rule, ed.road, arc_at(net, e, u), ed.fwd, false);
-                c.plaque = Some(ADVISORY_BASE + ((least / 5.0).round() as u8).clamp(1, ADVISORY_N) - 1);
+            let plaque = Some(ADVISORY_BASE + ((least / 5.0).round() as u8).clamp(1, ADVISORY_N) - 1);
+            let back = straight_before(net, e, &incoming).filter(|_| first.a - d < SIGN_AFTER_M)
+                .map(|i| (i, net.len(i) - (d - first.a))).filter(|&(_, u)| u >= SIGN_AFTER_M);
+            if let Some((i, u)) = back {
+                let o = &net.edges[i];
+                let mut c = cand(net, rule, o.road, arc_at(net, i, u), o.fwd, false);
+                c.plaque = plaque;
                 out.push(c);
+            } else {
+                let u = (first.a - d).max(SIGN_AFTER_M);
+                if first.a - u >= d.min(p[7]) - 1e-6 {
+                    let mut c = cand(net, rule, ed.road, arc_at(net, e, u), ed.fwd, false);
+                    c.plaque = plaque;
+                    out.push(c);
+                }
             }
             for cv in group.iter().filter(|c| limit - c.advisory >= chevron) {
                 let gap = spacing_m(cv.advisory);

@@ -33,7 +33,7 @@
                     "warn.narrow_both", "warn.side_right", "warn.side_left", "mand.bicycle", "info.bus_stop",
                     "info.parking"],
            "order": ["priority", "warning", "prohibition", "mandatory", "information"]},
-    "US": {"_": "US (MUTCD 2009 with the 11th edition's numbers where they agree): the curve warnings alone so far, W1-1 Turn, W1-2 Curve, W1-3 Reverse turn, W1-4 Reverse curve, W1-5 Winding road with the W13-1P advisory speed plaque under them, and the W1-8 chevrons (Sections 2C.07-2C.10, Tables 2C-4 to 2C-6; the advisory speed from the curve's radius by the ball-bank criterion: native roadsigns/mutcd.rs). Diamonds 30 in on a side (36 in from primary roads up, Table 2C-2's multilane column), the plaque 18 in (24 in), the chevron 18 x 24 in (24 x 30 in); `sizes` are the cell's width: a diamond's corner to corner. Mount: the bottom of the lowest sign 5 ft over the road out of town, 7 ft in town (2A.18); lateral 6 ft from the edge out of town, 2 ft in town (2A.19). Warning over plaque on one pole (order). Off unless the road signs are on (BNE_ROADSIGNS).",
+    "US": {"_": "US (MUTCD 2009 with the 11th edition's numbers where they agree): the curve warnings alone so far, W1-1 Turn, W1-2 Curve, W1-3 Reverse turn, W1-4 Reverse curve, W1-5 Winding road with the W13-1P advisory speed plaque under them, and the W1-8 chevrons (Sections 2C.07-2C.10, Tables 2C-4 to 2C-6; the advisory speed from the curve's radius by the ball-bank criterion: native roadsigns/mutcd.rs). Diamonds 30 in on a side (36 in from primary roads up, Table 2C-2's multilane column), the plaque 18 in (24 in), the chevron 18 x 24 in (24 x 30 in); `sizes` are the cell's width: a diamond's corner to corner. Mount: the bottom of the lowest sign 5 ft over the road out of town, 7 ft in town (2A.18); lateral 6 ft from the edge out of town, 2 ft in town (2A.19). Warning over plaque on one pole (order). A curve is warned of from 5 mph under the limit (mutcd_warn_diff_kmh: Table 2C-5's \"recommended\"; 10 mph is where the table requires it): on a 55 mph two-lane road a curve under ~215 m radius; a curve right past a junction is warned of before it. Off unless the road signs are on (BNE_ROADSIGNS).",
            "atlas": "vienna_y", "lateral": [0.6, 1.83], "mount": [2.13, 1.52], "gap_m": [10, 20], "max_on_pole": 2,
            "only": ["warn.curve_right", "warn.curve_left", "warn.double_right", "warn.double_left", "warn.chevron_right",
                     "warn.chevron_left", "warn.turn_right", "warn.turn_left", "warn.reverse_turn_right",
@@ -45,7 +45,7 @@
                      "warn.double_right": "warn.reverse_curve_right_us", "warn.double_left": "warn.reverse_curve_left_us",
                      "warn.chevron_right": "warn.chevron_right_us", "warn.chevron_left": "warn.chevron_left_us"},
            "sizes": {"diamond": [1.10, 1.10, 1.32], "square": [0.47, 0.47, 0.63], "portrait": [0.62, 0.62, 0.78]},
-           "params": {"mutcd": 1, "min_before_m": 30.48},
+           "params": {"mutcd": 1, "min_before_m": 30.48, "mutcd_warn_diff_kmh": 8.05},
            "order": ["warning", "plaque"]}
   },
   "rules": ["reg.no_entry", "info.dead_end", "info.crossing_right", "warn.curve_right", "warn.curve_left",
