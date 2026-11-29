@@ -19,6 +19,9 @@ const MIN_BOARDS: usize = 3;            // chevrons: the MUTCD's two in view at 
 const MAX_BOARDS: usize = 12;
 const MIN_LEFT: usize = 2;              // chevrons left inside the piece: fewer, none
 const TOWN_MIN_KMH: f64 = 64.0;         // in town only a road posted 40 mph or more (doubt: a town street's corner)
+const AIM_S: f64 = 3.0;                 // a chevron faces the traffic this many seconds back along the curve at the advisory
+const AIM_MIN_M: f64 = 20.0;            // speed (2C.10: two in view ahead), between these
+const AIM_MAX_M: f64 = 60.0;
 const TURN_MAX_MPH: f64 = 30.0;         // Turn (W1-1, W1-3) at this advisory speed or under, Curve (W1-2, W1-4) above (2C.07)
 const MAX_PLAQUE_MPH: f64 = 65.0;       // the highest plaque drawn (ADVISORY_BASE + 12)
 const MPH_KMH: f64 = 1.609344;
@@ -178,6 +181,7 @@ pub(super) fn curves(net: &Net, p: &[f64; N_PARAMS], out: &mut Vec<Cand>) {
                     let mut c = cand(net, rule, ed.road, arc_at(net, e, u), ed.fwd, false);
                     c.side = Some(outer);      // (+1 the right of the travel: the outside of a turn to the left)
                     c.alone = true;
+                    c.aim = (cv.advisory * MPH_KMH / 3.6 * AIM_S).clamp(AIM_MIN_M, AIM_MAX_M);
                     out.push(c);
                 }
             }

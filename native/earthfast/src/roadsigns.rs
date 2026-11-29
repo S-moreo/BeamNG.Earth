@@ -231,6 +231,8 @@ struct Cand {
     side: Option<f64>,      // None: the kerb side; Some(1.0) the right of the travel, Some(-1.0) the left
     plaque: Option<u8>,     // a plaque's rule under this sign, on its pole (the MUTCD's advisory speed)
     alone: bool,            // on a pole of its own whatever the country's order (the MUTCD's chevrons, a board apiece)
+    aim: f64,               // > 0: the face turned to the traffic this far back along the road (a chevron on a curve), else
+                            // square to the road at the sign
 }
 
 /// One sign: its spot, the direction of the traffic it faces, its rule, size class (0 town, 1 country, 2 major road),
@@ -382,7 +384,7 @@ fn cand(net: &Net, rule: u8, road: usize, s: f64, fwd: bool, back: bool) -> Cand
         ^ (rule as u64) ^ ((fwd as u64) << 8);
     let total = net.roads[road].s[net.roads[road].b - net.roads[road].a - 1];
     let dir = net.chord(road, (s - 3.0).max(0.0), (s + 3.0).min(total), fwd);
-    Cand { rule, road, s, fwd, back, key, xy, dir, side: None, plaque: None, alone: false }
+    Cand { rule, road, s, fwd, back, key, xy, dir, side: None, plaque: None, alone: false, aim: 0.0 }
 }
 
 /// The arc length on edge e's road at u m from the edge's start in its direction of travel.
@@ -632,9 +634,10 @@ fn poles(signs: Vec<Sign>, pole: &[f64; N_POLE]) -> Vec<Sign> {
     out
 }
 
-/// Two `alone` boards of one rule family facing opposite ways within BACK_TO_BACK_M (the MUTCD chevrons: each direction's
-/// on the outside of the curve, so the other direction's stood beside it showing its back, 2026-11-29) go on one post, the
-/// second at the first's spot: road_sign_mesh draws the pair back to back on the one pole.
+/// Two `alone` boards facing opposite ways (or nearly: each turned to its own traffic) within BACK_TO_BACK_M (the MUTCD
+/// chevrons: each direction's on the outside of the curve, so the other direction's stood beside it showing its back,
+/// 2026-11-29) go on one post, the second at the first's spot: road_sign_mesh draws the pair on the one pole, meeting at it
+/// in a V where their faces are turned.
 fn back_to_back(out: &mut [Sign]) {
     let n = out.len();
     let mut paired = vec![false; n];
@@ -642,7 +645,7 @@ fn back_to_back(out: &mut [Sign]) {
         if paired[i] || !out[i].alone { continue; }
         let mut best: Option<(usize, f64)> = None;
         for j in i + 1..n {
-            if paired[j] || !out[j].alone || out[j].size != out[i].size || dot(out[j].dir, out[i].dir) > -0.9 { continue; }
+            if paired[j] || !out[j].alone || out[j].size != out[i].size || dot(out[j].dir, out[i].dir) > -0.3 { continue; }
             let d2 = (out[j].xy[0] - out[i].xy[0]).sq() + (out[j].xy[1] - out[i].xy[1]).sq();
             if d2 <= BACK_TO_BACK_M * BACK_TO_BACK_M && best.map_or(true, |b| d2 < b.1) { best = Some((j, d2)); }
         }
@@ -789,7 +792,14 @@ pub fn plan(a: &Input) -> Vec<Sign> {
             continue;
         }
         let size = if rd.urban { 0 } else if rd.rank >= PRIMARY { 2 } else { 1 };
-        out.push(Sign { xy: q, dir: t, rule: c.rule, size, road: road_xy, urban: rd.urban, pole: 0, slot: 0, plaque: false,
+        let mut dir = t;
+        if c.aim > 0.0 {        // the face to the traffic c.aim m back (on a curve the tangent at the sign looks past it)
+            let (back_xy, _) = net.at(c.road, if c.fwd { c.s - c.aim } else { c.s + c.aim });
+            let (dx, dy) = (q[0] - back_xy[0], q[1] - back_xy[1]);
+            let l = (dx * dx + dy * dy).sqrt();
+            if l > 1.0 { dir = [dx / l, dy / l]; }
+        }
+        out.push(Sign { xy: q, dir, rule: c.rule, size, road: road_xy, urban: rd.urban, pole: 0, slot: 0, plaque: false,
                         alone: c.alone });
         if let Some(r) = c.plaque {
             out.push(Sign { xy: q, dir: t, rule: r, size, road: road_xy, urban: rd.urban, pole: 0, slot: 0, plaque: true,
@@ -930,6 +940,13 @@ fn mesh(signs: ArrayView2<f64>, cols: i64, rows: i64, origin: [f64; 3]) -> Mesh 
         let zc = bottom + high * half;
         let pair = paired(k);
         let front = if pair.is_some() { PAIR_FRONT_M } else { 0.0 };     // (the pair's panels clear of the shared post)
+        // a pair whose faces are turned apart (each to its own traffic) meets at the post in a V: each panel from the post
+        // outwards, away from the way the two faces lean together (towards the road)
+        let shift = pair.map_or(0.0, |j| {
+            let l = (signs[[j, 4]].sq() + signs[[j, 5]].sq()).sqrt().max(1e-9);
+            let (fx, fy) = (m.face[0] - signs[[j, 4]] / l, m.face[1] - signs[[j, 5]] / l);
+            if fx * fx + fy * fy < 0.05 * 0.05 { 0.0 } else if m.right[0] * fx + m.right[1] * fy < 0.0 { half } else { -half }
+        });
         if pair.map_or(true, |j| j > k) {
             m.pole(if pair.is_some() { 0.0 } else { -0.05 }, 0.03, -0.3, zc + 0.3 * half * high, M_METAL);
         }
@@ -937,12 +954,12 @@ fn mesh(signs: ArrayView2<f64>, cols: i64, rows: i64, origin: [f64; 3]) -> Mesh 
         let n = out.len();
         let i = m.p.len() as i64;
         for q in out.iter() {
-            let w3 = m.world([front, q[0] * half, zc + q[1] * half]);
+            let w3 = m.world([front, shift + q[0] * half, zc + q[1] * half]);
             m.p.push(w3);
             m.uv.push([(cu + (1.0 + q[0]) / 2.0) / cols as f64, 1.0 - (cv + (1.0 - q[1]) / 2.0) / rows as f64]);
         }
         for q in out.iter() {
-            let w3 = m.world([front - BACK_M, q[0] * half, zc + q[1] * half]);
+            let w3 = m.world([front - BACK_M, shift + q[0] * half, zc + q[1] * half]);
             m.p.push(w3);
             m.uv.push([0.0, 0.0]);
         }
@@ -1603,7 +1620,9 @@ mod tests {
         for c in &cl {
             let twin = cr.iter().filter(|o| (o.xy[0] - c.xy[0]).abs() < 1e-9 && (o.xy[1] - c.xy[1]).abs() < 1e-9).collect::<Vec<_>>();
             assert_eq!(twin.len(), 1, "one right chevron at the very spot of {c:?}: {cr:?}");
-            assert!(dot(twin[0].dir, c.dir) < -0.9 && twin[0].pole == c.pole && twin[0].slot == 0 && c.slot == 0, "{c:?} {:?}", twin[0]);
+            assert!(dot(twin[0].dir, c.dir) < -0.3 && twin[0].pole == c.pole && twin[0].slot == 0 && c.slot == 0, "{c:?} {:?}", twin[0]);
+            // each face turned to its own traffic 20 m back (3 s at 15 mph): on a 25 m radius arc well off the tangent
+            assert!(dot(twin[0].dir, c.dir) > -0.98, "a V, not flat back to back: {c:?} {:?}", twin[0]);
         }
         // the mesh: one post for the pair, the panels either side of it
         let rows: Vec<[f64; 10]> = s.iter().filter(|x| x.rule == CHEVRON_LEFT || x.rule == CHEVRON_RIGHT)
@@ -1620,9 +1639,15 @@ mod tests {
         let along = |x: &[f64; 3], dir: [f64; 2]| (x[0] - c.xy[0]) * dir[0] + (x[1] - c.xy[1]) * dir[1];
         let fronts: Vec<f64> = m.p.iter().filter(|x| (x[0] - c.xy[0]).sq() + (x[1] - c.xy[1]).sq() < 1.0 && x[2] > 1.0)
             .map(|x| along(x, c.dir)).collect();
-        // (the twin's panel is PAIR_FRONT_M before ITS post axis, along its own, nearly opposite, direction)
-        assert!(fronts.iter().any(|&v| (v + PAIR_FRONT_M).abs() < 1e-6) && fronts.iter().any(|&v| v > 0.035 && v < 0.06),
-                "{fronts:?} {d:?}");
+        // (the twin's panel is PAIR_FRONT_M before ITS post axis, along its own, turned, direction)
+        assert!(fronts.iter().any(|&v| (v + PAIR_FRONT_M).abs() < 1e-6) && fronts.iter().any(|&v| v > 0.03), "{fronts:?} {d:?}");
+        // the V: both panels start at the post and run away from the road (the bend's centre is at (-25, 25))
+        let far = |x: &[f64; 3]| ((x[0] + 25.0).sq() + (x[1] - 25.0).sq()).sqrt();
+        let post = far(&[c.xy[0], c.xy[1], 0.0]);
+        let panel: Vec<&[f64; 3]> = m.p.iter().filter(|x| (x[0] - c.xy[0]).sq() + (x[1] - c.xy[1]).sq() < 1.0 && x[2] > 1.0
+                                                   && (along(x, c.dir).abs() > 0.035)).collect();
+        assert!(panel.iter().all(|x| far(x) > post - 0.1), "every panel point as far from the bend's centre as the post: {panel:?}");
+        assert!(panel.iter().any(|x| far(x) > post + 0.5), "{panel:?}");
     }
 
     #[test]
