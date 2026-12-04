@@ -5,6 +5,7 @@ candidate's binding. RB_PERTURB=1 changes one value of the first output (the com
 import os
 import queue
 import shutil
+import threading
 import sys
 
 MAX_RURAL = 3000
@@ -21,18 +22,28 @@ def capture(record, cache):
     assert grading.RURAL_BANK_ON
     n = {"bench_lean": 0, "rural_lean": 0, "rows": 0, "nan_rows": 0, "finite_rows": 0, "fades": set(), "ext": 0}
     ob, orl = grading.bench_lean, grading.rural_lean
+    lock = threading.RLock()    # (the road builder calls these from several threads)
 
     def bench_lean(zc, step=None):
         out = ob(zc, step)
+        with lock:
+            _bench(zc, step, out)
+        return out
+
+    def _bench(zc, step, out):
         n["bench_lean"] += 1
         n["rows"] += len(out)
         n["nan_rows"] += int(np.isnan(out).sum())
         n["finite_rows"] += int(np.isfinite(out).sum())
         record(f"bench_lean-{n['bench_lean']}", ["bench_lean", [np.ascontiguousarray(zc, np.float64), step]], out)
-        return out
 
     def rural_lean(lean, step, fade, ext=(0, 0)):
         out = orl(lean, step, fade, ext)
+        with lock:
+            _rural(lean, step, fade, ext, out)
+        return out
+
+    def _rural(lean, step, fade, ext, out):
         if n["rural_lean"] < MAX_RURAL:
             n["rural_lean"] += 1
             n["fades"].add((bool(fade[0]), bool(fade[1])))
@@ -40,7 +51,6 @@ def capture(record, cache):
             record(f"rural_lean-{n['rural_lean']}", ["rural_lean", [np.asarray(lean, np.float64), float(step),
                                                       [bool(fade[0]), bool(fade[1])], [int(ext[0]), int(ext[1])]]],
                    out)
-        return out
     grading.bench_lean, grading.rural_lean = bench_lean, rural_lean
     lat, lon = (float(v) for v in os.environ.get("RB_AT", "39.5950,-79.9850").split(","))
     blockworker.init(cache, True, True, True, True, True, queue.Queue(), 30, True, True)
