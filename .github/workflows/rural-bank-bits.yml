@@ -1,0 +1,28 @@
+# TEMPORARY (not for the PR): the banked country roads' kernel bits on Linux x86, Linux ARM, Windows and macOS ARM.
+name: rural-bank-bits
+on:
+  push:
+    branches: [claude/project-thread-w3tdeh]
+jobs:
+  bits:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm, windows-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependencies
+        run: python -m pip install -r server/requirements.txt
+      - name: Build the native module (development profile)
+        run: python tools/build_native.py --fast
+      - name: Rural bank tests
+        working-directory: server
+        run: python -m unittest -v tests.test_rural_bank
+      - name: Digest
+        working-directory: server
+        run: python -c "import platform, sys; sys.path.insert(0, '.'); import fast; print(platform.machine(), platform.system(), fast._ef.VERSION)"
